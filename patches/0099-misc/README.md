@@ -5,7 +5,7 @@
 | Layer paths | `patches/0099-misc/` — [`0099-misc.patch`](0099-misc.patch), [`0099-misc.layer`](0099-misc.layer), this README |
 | Files covered | **37 engine-tree paths** (11 added, 24 modified, 2 deleted), all present in the diff; authoritative list [`0099-misc.layer`](0099-misc.layer) |
 | Order | **10 of 10**, applied last (`0001` … `0099` by name order). The number is deliberately high: real layers can be inserted as `0010`–`0098` without renumbering; keep this layer last and never renumber it |
-| Upstream base | Godot master `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"), pinned in [`../upstream.lock`](../upstream.lock) |
+| Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Related layers | [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) — consumes the GDScript hooks, writes `stack_version.txt` for templates. [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) — `main/main.cpp` (`--version`, banner), `editor/editor_node.cpp` (system info), shared export-platform base. [`../0007-tools-fixtures-docs/README.md`](../0007-tools-fixtures-docs/README.md) — `stack_version_hash()`, build tooling |
 
 ## 1. Purpose
@@ -75,19 +75,19 @@ like a tree without the patch repo.
 
 ### 2.5 Every place the tag is displayed
 
-`<base hash>` is `GODOT_VERSION_HASH.left(9)` (e.g. `7c97c2977`); `<date>` is the upstream **commit**
+`<base hash>` is `GODOT_VERSION_HASH.left(9)` (e.g. `6b1d9928d`); `<date>` is the upstream **commit**
 timestamp (not build date), `YYYY-MM-DD HH:MM:SS UTC`. With an empty `GODOT_VERSION_STACK_HASH` the
-tag/suffix is omitted entirely (`4.8.rc.custom_build`, `Godot Engine v4.8.rc.custom_build (base …) - https://godotengine.org`).
+tag/suffix is omitted entirely (`4.8.stable.custom_build`, `Godot Engine v4.8.stable.custom_build (base …) - https://godotengine.org`).
 
 | surface | exact format | code owner |
 |---|---|---|
-| Version buttons: Project Manager / editor bottom bar / About | `v4.8.rc.custom_build [<stack commit>]` (`FORMAT_WITH_BUILD`) / `4.8.rc [<stack commit>]` (`FORMAT_BASIC`) / `Godot Engine v4.8.rc.custom_build [<stack commit>]` (`FORMAT_WITH_NAME_AND_BUILD`) | this layer, `editor/gui/editor_version_button.cpp` |
-| Version-button tooltip / click | tooltip `Godot Engine [<stack commit>], based on upstream Godot <base hash>, <date> UTC.` + newline + `Click to copy the version information.`; clicking copies `v4.8.rc.custom_build [<stack commit>]` and toasts `Copied Godot editor version.` | this layer, `_get_upstream_base_string()` |
-| Editor output log header | `Godot Engine v4.8.rc.custom_build [<stack commit>] (c) 2007-present Juan Linietsky, Ariel Manzur & Godot Contributors.` | this layer, `editor/editor_log.cpp` |
-| Help → Copy System Info, first line | `Godot v4.8.rc [<stack commit>] (<base hash>)` | `editor/editor_node.cpp` (`0005`) |
-| `--version` | `4.8.rc.custom_build [<stack commit>]` | `main/main.cpp` (`0005`) |
-| Startup banner | `Godot Engine v4.8.rc.custom_build [<stack commit>] (base <base hash>, <date> UTC) - https://godotengine.org` | `main/main.cpp` (`0005`) |
-| Grit editor startup line | `Grit: Fast export tools active (build 4.8.rc.custom_build [<stack commit>], base <base hash>).` | `modules/grit/register_types.cpp` (`0001`) |
+| Version buttons: Project Manager / editor bottom bar / About | `v4.8.stable.custom_build [<stack commit>]` (`FORMAT_WITH_BUILD`) / `4.8.stable [<stack commit>]` (`FORMAT_BASIC`) / `Godot Engine v4.8.stable.custom_build [<stack commit>]` (`FORMAT_WITH_NAME_AND_BUILD`) | this layer, `editor/gui/editor_version_button.cpp` |
+| Version-button tooltip / click | tooltip `Godot Engine [<stack commit>], based on upstream Godot <base hash>, <date> UTC.` + newline + `Click to copy the version information.`; clicking copies `v4.8.stable.custom_build [<stack commit>]` and toasts `Copied Godot editor version.` | this layer, `_get_upstream_base_string()` |
+| Editor output log header | `Godot Engine v4.8.stable.custom_build [<stack commit>] (c) 2007-present Juan Linietsky, Ariel Manzur & Godot Contributors.` | this layer, `editor/editor_log.cpp` |
+| Help → Copy System Info, first line | `Godot v4.8.stable [<stack commit>] (<base hash>)` | `editor/editor_node.cpp` (`0005`) |
+| `--version` | `4.8.stable.custom_build [<stack commit>]` | `main/main.cpp` (`0005`) |
+| Startup banner | `Godot Engine v4.8.stable.custom_build [<stack commit>] (base <base hash>, <date> UTC) - https://godotengine.org` | `main/main.cpp` (`0005`) |
+| Grit editor startup line | `Grit: Fast export tools active (build 4.8.stable.custom_build [<stack commit>], base <base hash>).` | `modules/grit/register_types.cpp` (`0001`) |
 | Exported HTML5 Fast template | same banner/tag in the browser console; the template wasm carries `GODOT_VERSION_STACK_HASH` via `stack_version.txt`/`PATCH_STACK_HASH` | this layer's constant |
 | WebGPU WGSL cache key | cache directory embeds the stack hash so a browser cannot reuse WGSL from an older build | `drivers/webgpu/…_webgpu.cpp` (`0004`) |
 
@@ -227,19 +227,18 @@ tool dialog (for example the build profile manager's "Detect from project") owns
 called the taskbar API with a non-main window id and printed one error per progress step — the
 reported `Condition "p_window != DisplayServerEnums::MAIN_WINDOW_ID" is true.` spam.
 
-**This is upstream 4.8-rc1 behaviour, not a Godot Engine regression.** The official unmodified
-`4.8.rc1.official.7c97c2977` app reproduces the same error at the same line: a minimal project with
-`display/window/subwindows/embed_subwindows=false` whose script calls
-`Window.set_taskbar_progress_value()` on a child window prints
+**The error also occurred in the unmodified upstream build used for comparison.**
+In a minimal project with `display/window/subwindows/embed_subwindows=false`, calling
+`Window.set_taskbar_progress_value()` on a child window printed
 `... at: window_set_taskbar_progress_value (platform/macos/display_server_macos.mm:2772)`, and the
-pre-fix Fast editor does the same. The stack does not modify `display_server_macos.mm`,
+pre-fix Fast editor did the same. The stack does not modify `display_server_macos.mm`,
 `progress_dialog.cpp` or `window.cpp` (the build-profile files only gained extra option rows).
 
 Fix: on macOS dock progress is app-global, so a sub-window request is ignored (as
 `window_request_attention()` already ignores the window id) instead of erroring; main-window calls
 still drive the dock. Windows keeps its per-window taskbar support because that platform implements
 it. Verified with the minimal project: pre-fix editor 1 error, fixed editor 0, both print
-`SUBWINDOW_PROGRESS_ATTEMPTED`; the official 4.8-rc1 binary keeps printing the upstream error.
+`SUBWINDOW_PROGRESS_ATTEMPTED`; the upstream comparison build printed the same error as the pre-fix editor.
 
 ## 5. File map — all 37 paths
 
@@ -285,10 +284,10 @@ it. Verified with the minimal project: pre-fix editor 1 error, fixed editor 0, b
 
 ## 6. How to modify and regenerate
 
-1. **Edit the applied engine tree** (e.g. `/tmp/godot48-rc1`), never the generated `.patch`. Adding or
+1. **Edit the applied engine tree** (e.g. `/tmp/godot48-patched`), never the generated `.patch`. Adding or
    removing a file requires updating [`0099-misc.layer`](0099-misc.layer) — layer lists are
    hand-maintained, unlisted paths drop out, and a path belongs to exactly one layer.
-2. **Regenerate:** `./tools/make-patches.sh /tmp/godot48-rc1` — diffs each layer's listed paths
+2. **Regenerate:** `./tools/make-patches.sh /tmp/godot48-patched` — diffs each layer's listed paths
    against `patches/upstream.lock`'s commit (`git diff --binary`, untracked files intent-to-added)
    and rewrites `patches/<layer>/<layer>.patch` for all 10 layers.
 3. **Round-trip before committing:** `git worktree add --detach /tmp/fg-rt <pinned>` +
@@ -296,7 +295,7 @@ it. Verified with the minimal project: pre-fix editor 1 error, fixed editor 0, b
    they must be byte-identical. (The old `/tmp/fg-verify/roundtrip.sh` predates the layer layout and
    is stale; don't run `make-patches.sh` against the live bundle.)
 4. **Rebuild through the toolchain path**, not plain `scons`:
-   `bash <toolchain>/tools/build-editor.sh -Engine /tmp/godot48-rc1` (or `tools/grit_build.py editor`)
+   `bash <toolchain>/tools/build-editor.sh -Engine /tmp/godot48-patched` (or `tools/grit_build.py editor`)
    — only that sets `PATCH_STACK_HASH`. Re-export Fast templates after rebuilding; they are per project.
 5. **The identity is committed, not edited.** After committing `patches/` changes, rebuild (and
    re-stage) so the shipped editor names the new stack commit; a build made while `patches/` is dirty
@@ -309,13 +308,13 @@ it. Verified with the minimal project: pre-fix editor 1 error, fixed editor 0, b
 ```sh
 # version identity and banner of a built editor (path is an example; use your build)
 BIN=out/editor-staging/Godot_4.8_unofficial.app/Contents/MacOS/Godot
-"$BIN" --version                                   # 4.8.rc.custom_build [<stack commit>]
-"$BIN" --headless --quit 2>&1 | head -1             # Godot Engine v4.8.rc.custom_build [<stack commit>] (base <base hash>, <date> UTC) - https://godotengine.org
+"$BIN" --version                                   # 4.8.stable.custom_build [<stack commit>]
+"$BIN" --headless --quit 2>&1 | head -1             # Godot Engine v4.8.stable.custom_build [<stack commit>] (base <base hash>, <date> UTC) - https://godotengine.org
 
 # strings checks on the same binary
 strings -a "$BIN" | grep -c dynamic_resolution            # 0
 strings -a "$BIN" | grep -c SCALING_3D_MODE_MABA          # > 0
-strings -a "$BIN" | grep -c 7c97c2977                     # > 0 (upstream base hash baked in)
+strings -a "$BIN" | grep -c 6b1d9928d                     # > 0 (upstream base hash baked in)
 strings -a "$BIN" | grep -c '<stack commit>'              # 1   (identity baked in)
 strings -a "$BIN" | grep -F 'Godot Engine %s, unofficial build, based on upstream Godot %s.'  # tooltip format present
 
@@ -325,13 +324,12 @@ grep -m1 '^Editor' out/editor-staging/Godot_4.8_BUILD.txt
 # an exported web template carries the same tag
 unzip -p <project>/exports/web_fast.zip godot.wasm > /tmp/fast.wasm
 grep -a -c '<stack commit>' /tmp/fast.wasm                 # 1
-strings -a /tmp/fast.wasm | grep 'Godot Engine v4.8.rc.custom_build'
+strings -a /tmp/fast.wasm | grep 'Godot Engine v4.8.stable.custom_build'
 
 # macOS sub-window taskbar progress (the §4.5 regression): a project with
 # display/window/subwindows/embed_subwindows=false whose script calls
 # Window.set_taskbar_progress_value() on a child window must print no
-# "display_server_macos.mm:… p_window != MAIN_WINDOW_ID" error. The official
-# 4.8.rc1.official.7c97c2977 build prints it; this stack's editor must not.
+# "display_server_macos.mm:… p_window != MAIN_WINDOW_ID" error.
 ```
 
 These commands need only a built binary. Machine-local paths such as `/tmp/fg-verify/…` and

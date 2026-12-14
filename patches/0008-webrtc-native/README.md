@@ -5,7 +5,7 @@
 | Layer paths | `patches/0008-webrtc-native/` — `0008-webrtc-native.patch`, `0008-webrtc-native.layer`, this README |
 | Files covered | **289 engine-tree paths**: 279 vendored third-party files (`thirdparty/libdatachannel/` and its deps), 9 new module files (`modules/webrtc_native/`), and 1 modified engine file (`modules/webrtc/webrtc_peer_connection.cpp`). The build-profile editor files that carried the "WebRTC" entry moved on to `0009-modules-brotli` (which now owns `editor/settings/editor_build_profile.{h,cpp}`); authoritative list [`0008-webrtc-native.layer`](0008-webrtc-native.layer) |
 | Order | applied **after `0007`, before `0009-modules-brotli` and `0099`** (name order `0001` … `0099`; `0099-misc` stays last) |
-| Upstream base | Godot `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"), pinned in [`../upstream.lock`](../upstream.lock) |
+| Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Related layers | [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) — per-project template builds, export preset options, host-platform rule. [`../0002-modules-cffi/README.md`](../0002-modules-cffi/README.md) — precedent for porting a GDExtension into an engine module. [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md) — HTML5/web rules; web keeps the browser WebRTC implementation. [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) — build-profile editor header ownership moved to this layer (§7). [`../0006-thirdparty-vendored/README.md`](../0006-thirdparty-vendored/README.md) — vendoring pattern. [`../0007-tools-fixtures-docs/README.md`](../0007-tools-fixtures-docs/README.md) — `grit_build.py`, toolchain, build profile plumbing. [`../0099-misc/README.md`](../0099-misc/README.md) — build/version identity. |
 | Scope note | **Data channels only.** libdatachannel is built with `RTC_ENABLE_MEDIA=0` and `RTC_ENABLE_WEBSOCKET=0`; libsrtp is not vendored. Godot's GDScript WebRTC API exposes only data channels, so no media/RTP/SRTP code is needed. |
 
@@ -203,7 +203,7 @@ module reports a detected `*.gdextension` addon at startup (best-effort scan of
 
 ## 7. How to modify / regenerate
 
-1. Edit the applied tree (`/tmp/godot48-rc1` or another worktree), never the generated patch.
+1. Edit the applied tree (`/tmp/godot48-patched` or another worktree), never the generated patch.
 2. Keep [`0008-webrtc-native.layer`](0008-webrtc-native.layer) authoritative: new or removed
    files must be added/removed there; `tools/make-patches.sh` diffs only listed paths.
 3. **Ownership history:** `editor/settings/editor_build_profile.h` was listed in `0005`, moved
@@ -216,7 +216,7 @@ module reports a detected `*.gdextension` addon at startup (best-effort scan of
    add/remove paths in the `.layer`, then regenerate. Keep `RTC_ENABLE_MEDIA=0`/
    `RTC_ENABLE_WEBSOCKET=0`/`USE_MBEDTLS=1` and the engine Mbed TLS config defines consistent
    with this README.
-5. Regenerate and prove the bundle: `./tools/make-patches.sh /tmp/godot48-rc1`, then
+5. Regenerate and prove the bundle: `./tools/make-patches.sh /tmp/godot48-patched`, then
    `./tools/apply.sh` on a pristine checkout at the pinned commit and confirm the ten
    `.patch` files regenerate byte-identically.
 6. Rebuild the editor and re-export Fast templates after changing the module or its sources

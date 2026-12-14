@@ -3,7 +3,7 @@
 - **Layer paths:** `modules/cffi/` — 53 paths, **all additions**: `0002-modules-cffi.patch` (203,698 B) has 53 `new file mode` entries, 0 modified, 0 deleted. Nothing outside `modules/cffi/` is changed.
 - **Files covered:** 53 listed paths (map in [§4](#4-file-map-53-paths)); authoritative list [`0002-modules-cffi.layer`](0002-modules-cffi.layer). Keep the two in sync when adding a file.
 - **Order:** applied **2 of 10**, after [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md), before [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md).
-- **Upstream base:** Godot master `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"; `version.py` status `rc`), pinned in `patches/upstream.lock`. Verified against stack commit `c5b656dd06e` and editor `4.8.rc.custom_build [c5b656dd06e]` (base `7c97c2977`).
+- **Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
 - **Related layers:** [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) (Grit export plugin — calls the HTML5 CFFI refusal before the template build), [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md) (implements the refusal in `platform/web/export/export_plugin.cpp`), [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) (the only other engine-layer GDScript surface in the stack: the MABA 3 enum constants, `WorkerThreadPool.get_thread_count()` and `OS.get_thread_count()`; no CFFI class-reference hook). Build flags are driven by layer 0007 (`tools/grit_build.py`). Top-level inventory: [`../../README.md`](../../README.md).
 
 ## 1. Purpose
@@ -387,7 +387,7 @@ CFFI is an escape hatch: most failures are undefined behavior, not an error retu
 
 ### 6.1 Edit the applied tree, regenerate the patch
 
-Never hand-edit `0002-modules-cffi.patch`; it is generated. Edit the source in an applied engine checkout (`/tmp/applytest-new`, or the build tree `/tmp/godot48-rc1`), then regenerate from the repo root:
+Never hand-edit `0002-modules-cffi.patch`; it is generated. Edit the source in an applied engine checkout (`/tmp/applytest-new`, or the build tree `/tmp/godot48-patched`), then regenerate from the repo root:
 
 ```sh
 $EDITOR /tmp/applytest-new/modules/cffi/cffi.cpp
@@ -404,7 +404,7 @@ The committed bundle must reproduce byte-identically from a pristine checkout of
 
 ```sh
 git clone https://github.com/godotengine/godot /tmp/fg-rt
-git -C /tmp/fg-rt checkout 7c97c297793ce4711679491d34693a5719a79ebe
+git -C /tmp/fg-rt checkout 6b1d9928daae3867beddb1110a99468b4b09cf34
 ./tools/apply.sh /tmp/fg-rt
 ./tools/make-patches.sh /tmp/fg-rt
 git status --porcelain -- patches      # expect empty: regenerated == committed
@@ -417,8 +417,8 @@ The recorded harness `/tmp/fg-verify/roundtrip.sh --from-scratch` (outside the r
 ClassDB signatures come from the C++ bindings, so rebuild before verifying a surface change:
 
 ```sh
-/tmp/godot48-rc1/tools/build-editor.sh -Engine /tmp/godot48-rc1
-# no staging/install: STAGE_EDITOR=0 /tmp/godot48-rc1/tools/build-editor.sh -Engine /tmp/godot48-rc1
+/tmp/godot48-patched/tools/build-editor.sh -Engine /tmp/godot48-patched
+# no staging/install: STAGE_EDITOR=0 /tmp/godot48-patched/tools/build-editor.sh -Engine /tmp/godot48-patched
 
 ~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot --headless \
   --path /tmp/cffi-api-dump --script dump_api.gd      # writes res://api_dump.json
@@ -450,7 +450,7 @@ The tables in §2.6 come from the **built editor's ClassDB**, not from reading t
 
 ```sh
 # every ClassDB registration this layer adds
-git -C /tmp/godot48-rc1 diff 7c97c297793 -- modules/cffi \
+git -C /tmp/godot48-patched diff 6b1d9928daa -- modules/cffi \
   | grep -E '^\+.*(ClassDB::bind_method|ClassDB::bind_static_method|bind_vararg_method|ADD_PROPERTY)'
 # dump the shipping editor's ClassDB (any Godot project works; here /tmp/cffi-api-dump)
 ~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot --headless \
@@ -499,11 +499,10 @@ func _initialize() -> void:
 
 ### 7.1 Build identity context
 
-Stack commit `c5b656dd06e` (base `7c97c297793ce4711679491d34693a5719a79ebe`). Editor used for every check:
-`~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot`, `4.8.rc.custom_build [c5b656dd06e]`
-(base `7c97c2977, 2026-11-26 23:52:05 UTC`), sha256
+These historical checks used stack commit `c5b656dd06e` and the editor at
+`~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot`. Its SHA-256 digest
 `44a398e1a3ad5e1c680a6a5cf352b1a1116d030b88491f5410f106ee388c0f0f` — matches
-`out/editor-staging/Godot_4.8_BUILD.txt`. `/tmp/godot48-rc1/modules/cffi` and
+`out/editor-staging/Godot_4.8_BUILD.txt`. `/tmp/godot48-patched/modules/cffi` and
 `/tmp/applytest-new/modules/cffi` are byte-identical (only `__pycache__` differs).
 
 ### 7.2 ClassDB dump vs docs
@@ -563,14 +562,14 @@ for command-line/scripted exports.
 `module_cffi_enabled=no` is effective in the artifacts:
 
 ```sh
-strings -a /tmp/godot48-rc1/bin/godot.web.template_release.wasm32.nothreads.wasm | grep -c CFFI  # 0
+strings -a /tmp/godot48-patched/bin/godot.web.template_release.wasm32.nothreads.wasm | grep -c CFFI  # 0
 unzip -p web_fast.zip godot.wasm > /tmp/godot.wasm && strings -a /tmp/godot.wasm | grep -c CFFI  # 0
 strings -a ~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot | grep -c CFFISpan             # >0 (native editor has it)
 ```
 
 ### 7.6 Known doc/code discrepancies (trust the code)
 
-1. **Editor class help is not compiled in.** `config.py` has no `get_doc_classes()`/`get_doc_path()`, so the XMLs are not part of `editor/doc/doc_data_compressed.gen.h`. Evidence: `/tmp/godot48-rc1/editor/doc/doc_data_class_path.gen.h` has no `cffi` entries (279 entries, none CFFI), and `Godot --headless --doctool /tmp/doctool-out` regenerates `CFFI*.xml` with `api_type="core"` and **empty descriptions**. Fix recipe: §6.4(5). The old API-additions doc's claim that the reference "ships as in-editor help" is wrong for this build.
+1. **Editor class help is not compiled in.** `config.py` has no `get_doc_classes()`/`get_doc_path()`, so the XMLs are not part of `editor/doc/doc_data_compressed.gen.h`. Evidence: `/tmp/godot48-patched/editor/doc/doc_data_class_path.gen.h` has no `cffi` entries (279 entries, none CFFI), and `Godot --headless --doctool /tmp/doctool-out` regenerates `CFFI*.xml` with `api_type="core"` and **empty descriptions**. Fix recipe: §6.4(5). The old API-additions doc's claim that the reference "ships as in-editor help" is wrong for this build.
 2. **`CFFI.open` and `res://`** — the XML/header text promises `res://` support and executable-path search; the implementation passes the string to `dlopen`/`LoadLibrary` (plus platform suffix), so only real filesystem paths/bare names work.
 3. **The old doc's `get_function` example** passed an owned pointer object as the `double` argument; corrected in §2.6.
 4. **Multi-word builtin aliases are unreachable** from GDScript (the parser reads one identifier word) even though `setup_builtin_types()` registers them. The engine-tree narrative docs shipped by layer 0007 (`docs/type-strings.md`) list `unsigned int`, `long long`, `long double`, `complex *` as usable and mention passing a `Dictionary` "where a type is accepted"; both overstate the implementation — fix belongs to 0007 if those docs are kept.

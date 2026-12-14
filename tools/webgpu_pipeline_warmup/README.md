@@ -1,10 +1,51 @@
-# WebGPU pipeline-manifest warm-up (web export, Chromium)
+# WebGPU pipeline warm-up for HTML5 Fast
 
-Prototype/measurement tooling for eliminating the per-load WebGPU pipeline
-compilation stalls on Windows (Dawn -> D3D12: WGSL->HLSL -> DXC -> DXIL -> PSO),
-where `createRenderPipeline` can cost ~100x more than Metal.
+## Automatic export
 
-## What it does
+Use **WebGPU → Warmup Mode → Background** with **Auto Bake Manifest**
+enabled (the default). Blocking mode also supports automatic capture.
+No Windows machine or Chromium-specific file is required. Older presets
+can retain the obsolete Windows requirement key. The editor ignores it.
+
+After writing the runnable files and before finalizing the export, the editor
+opens a temporary loopback preview in the default browser. It records startup
+until the loading overlay disappears and pipeline creation has been quiet for
+five seconds. The helper packages WebGPU descriptors and WGSL into
+`warmup/grit_manifest_portable.json.gz`. Deploy that directory with the game.
+The preview uses the build toolchain's Python and a random loopback URL.
+The public game has no capture endpoint. Automatic preview runs game code
+locally, so use trusted projects and turn off Auto Bake for unattended builds
+that must not open a browser.
+
+On macOS, Windows and Linux the loader prefers matching browser/OS overrides,
+then platform or browser overrides, then the portable manifest and generic
+fallback. The browser compiles supported descriptors for its own GPU.
+Device features, scene selection and graphics settings can change coverage.
+Pipelines reached only after Play may be absent from the startup capture.
+Browsers also record successful pipelines locally after three seconds of
+inactivity, keyed by game URL, build, browser target and enabled features.
+A new export invalidates local recordings. Storage is best effort. If the
+preview fails, times out or is cancelled, the export continues with a warning.
+Disabled mode skips capture and replay.
+
+## Optional additional coverage
+
+To include scenes that require interaction, use **Record for Distribution**
+or open the exported game with `?warmup=record`. Play through the scenes,
+exit fullscreen, and click **Save WebGPU manifest**. Place the original
+tagged JSON in `res://warmup/` and re-export in Background mode. This is
+optional. An explicit `grit_manifest_portable.json` or its gzip equivalent
+in the source directory replaces automatic capture. Remove outdated overrides
+after changing rendering features. Use `?warmup=0` as a baseline.
+
+The loader creates shader modules on demand and submits up to 16 background
+jobs in first-request order. Legacy bakes alternate render and compute.
+Blocking mode waits for completion. Compare page-to-playable and Play-to-level
+timings. Run `node --test test_shell_warmup.js` and
+`python3 test_export_bake.py` in this directory for simulated tests.
+
+## Standalone recording and benchmarking tools
+
 
 1. `record.js` is injected **before any page script** (CDP
    `Page.addScriptToEvaluateOnNewDocument`, or a `<script>` in the export shell).
@@ -201,6 +242,24 @@ GI type / SSAO) cannot be forced generically by the exporter - `lean_profile`
 covers engine project settings; games that own their quality settings should
 apply a web preset in their own settings code (TPS demo does this, see
 `menu/settings.gd`).
+
+### Export loader scheduling and cache
+
+The export uses `shell_warmup.js`. The earlier `replay.js` is a standalone measurement
+prototype. The loader keeps independent caches per GPU device and assigns a numeric ID
+to each distinct WGSL module. Pipeline keys include the stage IDs, pipeline type, layout,
+constants and remaining descriptor state. The on-disk manifest format is unchanged.
+
+Background mode alternates render and compute requests, limits replay to 16 outstanding
+jobs and yields after roughly 6 ms of setup work where possible. Blocking mode starts all
+jobs before waiting for completion. An async engine request can join a pending replay job.
+A rejected job can be retried. Synchronous requests can use completed pipelines immediately,
+but must create a pipeline if compilation is still pending. Disabled mode leaves GPU methods
+untouched.
+
+Run `node --test tools/webgpu_pipeline_warmup/test_shell_warmup.js` from the repository root.
+These tests use simulated devices. For browser comparisons, use the same scene, settings and
+manifest in each run, then compare cold startup, time to gameplay and frame-time percentiles.
 
 ## One-command baking (CI)
 

@@ -2052,10 +2052,10 @@ index 00000000000..e1ca81df522
 +#endif // WEBGPU_ENABLED
 diff --git a/drivers/webgpu/rendering_device_driver_webgpu.cpp b/drivers/webgpu/rendering_device_driver_webgpu.cpp
 new file mode 100644
-index 00000000000..4dfde62ef96
+index 00000000000..ac4b86c2a90
 --- /dev/null
 +++ b/drivers/webgpu/rendering_device_driver_webgpu.cpp
-@@ -0,0 +1,11851 @@
+@@ -0,0 +1,11879 @@
 +/**************************************************************************/
 +/*  rendering_device_driver_webgpu.cpp                                    */
 +/**************************************************************************/
@@ -2112,6 +2112,7 @@ index 00000000000..4dfde62ef96
 +#include <cstdio>
 +#include <webgpu/webgpu.h>
 +#include <emscripten/emscripten.h>
++#include <atomic>
 +#include <cstdlib>
 +#include <cstring>
 +#include <vector>
@@ -2129,11 +2130,13 @@ index 00000000000..4dfde62ef96
 +
 +// WebGPU-specific diagnostic line that used to be `print_verbose` (verbose is a
 +// global engine flag; these lines now follow `webgpu/debug/console` only).
-+static void webgpu_console_print(const String &p_text) {
-+	if (WebGpuSettings::debug_console()) {
-+		print_line(p_text);
-+	}
-+}
++// Guard the expression itself so disabled logging never builds WGSL strings.
++#define webgpu_console_print(m_text) \
++	do { \
++		if (WebGpuSettings::debug_console()) { \
++			print_line(m_text); \
++		} \
++	} while (0)
 +
 +// -----------------------------------------------------------------------------
 +// Render-pass encoder call replay.
@@ -3578,41 +3581,23 @@ index 00000000000..4dfde62ef96
 +	if (p_offset >= p_buf->size) {
 +		return;
 +	}
-+	if (p_offset + p_size > p_buf->size) {
-+		p_size = p_buf->size - p_offset;
++	const uint64_t end = p_offset + MIN(p_size, p_buf->size - p_offset);
++	if (p_buf->upload_end == 0) {
++		pending_buffer_writes.push_back(p_buf);
++		p_buf->upload_start = p_offset;
++		p_buf->upload_end = end;
++	} else {
++		// As before, shadow data covers any gaps between queued ranges.
++		p_buf->upload_start = MIN(p_buf->upload_start, p_offset);
++		p_buf->upload_end = MAX(p_buf->upload_end, end);
 +	}
-+	PendingBufferWrite write;
-+	write.buffer = p_buf;
-+	write.offset = (uint32_t)p_offset;
-+	write.end = (uint32_t)(p_offset + p_size);
-+	pending_buffer_writes.push_back(write);
 +}
 +
 +void RenderingDeviceDriverWebGPU::_flush_pending_buffer_writes() {
-+	if (pending_buffer_writes.is_empty()) {
-+		return;
-+	}
-+	// One range per destination buffer: uploads within a frame are append-ordered,
-+	// so a min..max range covers every pending copy (the shadow buffer holds valid
-+	// data for any gap as well). This trades a little extra uploaded bytes for far
-+	// fewer wgpuQueueWriteBuffer calls.
-+	LocalVector<PendingBufferWrite> merged;
-+	for (const PendingBufferWrite &write : pending_buffer_writes) {
-+		bool found = false;
-+		for (PendingBufferWrite &m : merged) {
-+			if (m.buffer == write.buffer) {
-+				m.offset = MIN(m.offset, write.offset);
-+				m.end = MAX(m.end, write.end);
-+				found = true;
-+				break;
-+			}
-+		}
-+		if (!found) {
-+			merged.push_back(write);
-+		}
-+	}
-+	for (const PendingBufferWrite &m : merged) {
-+		wgpuQueueWriteBuffer(queue, m.buffer->handle, m.offset, m.buffer->shadow_map + m.offset, m.end - m.offset);
++	for (WGBuffer *buf : pending_buffer_writes) {
++		const uint64_t start = buf->upload_start;
++		wgpuQueueWriteBuffer(queue, buf->handle, start, buf->shadow_map + start, buf->upload_end - start);
++		buf->upload_end = 0;
 +		perf.wgpu_write_buffers++;
 +	}
 +	pending_buffer_writes.clear();
@@ -10405,6 +10390,37 @@ index 00000000000..4dfde62ef96
 +// PIPELINE
 +// =============================================================================
 +
++// The wrapper and callback each own one reference. Neither the callback nor
++// a late result needs the driver, shader or wrapper to still exist.
++struct WGComputeJob {
++	std::atomic<int> refs{ 2 };
++	std::atomic<WGPUComputePipeline> ready{ nullptr };
++	WGPUComputePipelineDescriptor desc = {};
++	LocalVector<WGPUConstantEntry> constants;
++	LocalVector<CharString> keys;
++
++	void release() {
++		if (refs.fetch_sub(1) == 1) {
++			if (WGPUComputePipeline unused = ready.load()) {
++				wgpuComputePipelineRelease(unused);
++			}
++			wgpuShaderModuleRelease(desc.compute.module);
++			wgpuPipelineLayoutRelease(desc.layout);
++			delete this;
++		}
++	}
++
++	static void completed(WGPUCreatePipelineAsyncStatus p_status, WGPUComputePipeline p_pipeline, WGPUStringView, void *p_data, void *) {
++		WGComputeJob *job = static_cast<WGComputeJob *>(p_data);
++		if (p_status == WGPUCreatePipelineAsyncStatus_Success) {
++			job->ready.store(p_pipeline);
++		} else if (p_pipeline) {
++			wgpuComputePipelineRelease(p_pipeline);
++		}
++		job->release();
++	}
++};
++
 +void RenderingDeviceDriverWebGPU::pipeline_free(PipelineID p_pipeline) {
 +	WGPipelineWrapper *pw = (WGPipelineWrapper *)(p_pipeline.id);
 +	ERR_FAIL_NULL(pw);
@@ -10415,6 +10431,9 @@ index 00000000000..4dfde62ef96
 +		}
 +	} else if (pw->type == WGPipelineWrapper::COMPUTE && pw->compute_handle) {
 +		wgpuComputePipelineRelease(pw->compute_handle);
++	}
++	if (pw->compute_job) {
++		pw->compute_job->release();
 +	}
 +	// Release any specialized shader modules owned by this pipeline.
 +	for (int i = 0; i < 6; i++) {
@@ -11455,6 +11474,7 @@ index 00000000000..4dfde62ef96
 +	cmd->active_encoder = WGCommandBuffer::RENDER;
 +
 +	// Reset pipeline state — new render pass requires re-binding everything.
++	cmd->invalidate_bind_groups();
 +	cmd->render_state.current_pipeline = nullptr;
 +	cmd->render_state.current_index_buffer = nullptr;
 +	cmd->render_state.current_index_offset = 0;
@@ -11657,8 +11677,14 @@ index 00000000000..4dfde62ef96
 +					cmd->bound_bind_groups[set_idx] = num_dyn > 0 ? nullptr : bg_to_bind;
 +				}
 +			} else if (num_dyn > 0) {
-+				// Non-PC set with material dynamic buffers: must always rebind because
-+				// the frame_idx rotates — bypass the redundant-bind cache.
++				// A rotating material buffer only needs a rebind when an offset changes.
++				if (set_idx < WGCommandBuffer::MAX_BIND_GROUPS) {
++					const auto &last = cmd->last_bound_state[set_idx];
++					if (last.group == bg_to_bind && last.dynamic_offset_count == num_dyn &&
++							memcmp(last.dynamic_offsets, set_dyn_offsets, num_dyn * sizeof(uint32_t)) == 0) {
++						continue;
++					}
++				}
 +				_replay_set_bind_group(cmd, set_idx, bg_to_bind, num_dyn, set_dyn_offsets);
 +				perf.set_bind_group_calls++;
 +				// Save full state for mid-pass restart.
@@ -12804,6 +12830,19 @@ index 00000000000..4dfde62ef96
 +	ERR_FAIL_NULL(cmd);
 +	ERR_FAIL_NULL(pw);
 +
++	// Compute has no fallback shader. Never wait for a browser callback on
++	// the encoding thread. Resolve once, synchronously on a miss or rejection.
++	if (WGComputeJob *job = pw->compute_job) {
++		pw->compute_handle = job->ready.exchange(nullptr);
++		if (!pw->compute_handle) {
++			WGScopedMs timer(_creation_stats.compute_pipeline_ms);
++			pw->compute_handle = wgpuDeviceCreateComputePipeline(device, &job->desc);
++		}
++		pw->compute_job = nullptr;
++		job->release();
++	}
++	ERR_FAIL_NULL(pw->compute_handle);
++
 +	// Ensure we're in a compute pass (end any active render pass).
 +	if (cmd->active_encoder == WGCommandBuffer::RENDER) {
 +		_end_encoder(cmd);
@@ -12926,7 +12965,7 @@ index 00000000000..4dfde62ef96
 +	return true;
 +}
 +
-+static void _push_compute_tex_use(WGCommandBuffer::ComputeTexUse *p_arr, uint32_t &r_count, WGTexture *p_tex, uint32_t p_set, uint32_t p_binding) {
++static void _push_compute_tex_use(WGCommandBuffer::ComputeTexUse *p_arr, uint32_t &r_count, WGTexture *p_tex) {
 +	if (!p_tex) {
 +		return;
 +	}
@@ -12939,12 +12978,8 @@ index 00000000000..4dfde62ef96
 +	use.mip_count = MAX(1u, p_tex->mipmaps);
 +	use.base_layer = p_tex->base_layer;
 +	use.layer_count = MAX(1u, p_tex->layers);
-+	use.set_index = p_set;
-+	use.binding = p_binding;
 +	for (uint32_t i = 0; i < r_count; i++) {
-+		if (p_arr[i].texture == use.texture && p_arr[i].base_mip == use.base_mip &&
-+				p_arr[i].mip_count == use.mip_count && p_arr[i].base_layer == use.base_layer &&
-+				p_arr[i].layer_count == use.layer_count) {
++		if (p_arr[i] == use) {
 +			return;
 +		}
 +	}
@@ -12972,9 +13007,9 @@ index 00000000000..4dfde62ef96
 +		const bool sampled = le.texture.sampleType != WGPUTextureSampleType_Undefined &&
 +				le.texture.sampleType != WGPUTextureSampleType_BindingNotUsed;
 +		if (writable) {
-+			_push_compute_tex_use(slot.written, slot.written_count, tex, p_set_index, le.binding);
++			_push_compute_tex_use(slot.written, slot.written_count, tex);
 +		} else if (sampled) {
-+			_push_compute_tex_use(slot.read, slot.read_count, tex, p_set_index, le.binding);
++			_push_compute_tex_use(slot.read, slot.read_count, tex);
 +		}
 +	}
 +}
@@ -12984,58 +13019,28 @@ index 00000000000..4dfde62ef96
 +		return;
 +	}
 +
-+	LocalVector<WGCommandBuffer::ComputeTexUse> reads;
-+	LocalVector<WGCommandBuffer::ComputeTexUse> writes;
-+	for (uint32_t slot = 0; slot < WGCommandBuffer::MAX_BIND_GROUPS; slot++) {
-+		const WGCommandBuffer::ComputeSetUsage &su = p_cmd->pending_compute_set[slot];
-+		for (uint32_t i = 0; i < su.written_count; i++) {
-+			writes.push_back(su.written[i]);
-+		}
-+		for (uint32_t i = 0; i < su.read_count; i++) {
-+			reads.push_back(su.read[i]);
-+		}
-+	}
-+	const uint32_t writes_count = (uint32_t)writes.size();
-+	const uint32_t reads_count = (uint32_t)reads.size();
-+	if (reads_count == 0 && writes_count == 0) {
-+		return;
-+	}
-+
-+	// A texture subresource may be used with a single writable usage OR with several
-+	// read-only usages in one synchronization scope. Compare the upcoming dispatch
-+	// against what this pass already did, on subresource ranges (mip0-read + mip1-write
-+	// of one texture is legal and common in mip chains).
-+	bool conflict = false;
-+	for (const WGCommandBuffer::ComputeTexUse &w : writes) {
-+		for (uint32_t i = 0; i < p_cmd->compute_scope_read_count; i++) {
-+			if (_tex_use_overlaps(w, p_cmd->compute_scope_read[i])) {
-+				conflict = true;
-+				break;
-+			}
-+		}
-+		if (conflict) {
-+			break;
-+		}
-+	}
-+	if (!conflict) {
-+		for (const WGCommandBuffer::ComputeTexUse &r : reads) {
-+			for (uint32_t i = 0; i < p_cmd->compute_scope_written_count; i++) {
-+				if (_tex_use_overlaps(r, p_cmd->compute_scope_written[i])) {
-+					conflict = true;
-+					break;
++	// Compare directly against prior dispatches. The currently bound sets
++	// remain valid across an internal pass split and require no temporary copies.
++	auto &reads = p_cmd->compute_scope_read;
++	auto &writes = p_cmd->compute_scope_written;
++	auto overlaps = [](const auto &p_scope, const auto *p_uses, uint32_t p_count) {
++		for (uint32_t i = 0; i < p_count; i++) {
++			for (const auto &prior : p_scope) {
++				if (_tex_use_overlaps(prior, p_uses[i])) {
++					return true;
 +				}
 +			}
-+			if (conflict) {
-+				break;
-+			}
 +		}
-+	}
-+
-+	// Whole-pass capacity: flush the recorded set if a new pass starts anyway.
-+	if (!conflict) {
-+		if (p_cmd->compute_scope_read_count + reads.size() > WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES ||
-+				p_cmd->compute_scope_written_count + writes.size() > WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES) {
++		return false;
++	};
++	// Bound linear lookup costs for workloads touching many distinct textures.
++	// Finish tracking the entire prior dispatch before applying the soft limit.
++	bool conflict = reads.size() > WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES ||
++			writes.size() > WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES;
++	for (const auto &slot : p_cmd->pending_compute_set) {
++		if (conflict || overlaps(reads, slot.written, slot.written_count) || overlaps(writes, slot.read, slot.read_count)) {
 +			conflict = true;
++			break;
 +		}
 +	}
 +
@@ -13074,14 +13079,17 @@ index 00000000000..4dfde62ef96
 +		// THAT group with the new ring offset.
 +	}
 +
-+	for (uint32_t i = 0; i < writes_count; i++) {
-+		if (p_cmd->compute_scope_written_count < WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES) {
-+			p_cmd->compute_scope_written[p_cmd->compute_scope_written_count++] = writes[i];
++	// Record each distinct subresource once, even across repeated dispatches.
++	for (const auto &slot : p_cmd->pending_compute_set) {
++		for (uint32_t i = 0; i < slot.written_count; i++) {
++			if (!writes.has(slot.written[i])) {
++				writes.push_back(slot.written[i]);
++			}
 +		}
-+	}
-+	for (uint32_t i = 0; i < reads_count; i++) {
-+		if (p_cmd->compute_scope_read_count < WGCommandBuffer::MAX_COMPUTE_SCOPE_TEXTURES) {
-+			p_cmd->compute_scope_read[p_cmd->compute_scope_read_count++] = reads[i];
++		for (uint32_t i = 0; i < slot.read_count; i++) {
++			if (!reads.has(slot.read[i])) {
++				reads.push_back(slot.read[i]);
++			}
 +		}
 +	}
 +}
@@ -13180,8 +13188,27 @@ index 00000000000..4dfde62ef96
 +		desc.compute.constants = compute_constants.ptr();
 +	}
 +
-+	WGPUComputePipeline pipeline = wgpuDeviceCreateComputePipeline(device, &desc);
-+	if (!pipeline) {
++	WGComputeJob *job = nullptr;
++	WGPUComputePipeline pipeline = nullptr;
++	if (WebGpuSettings::async_pipeline_compilation()) {
++		job = new WGComputeJob();
++		// Preserve the exact descriptor for first use even if the shader's
++		// original modules are destroyed or the caller releases its constants.
++		job->desc = desc;
++		wgpuShaderModuleAddRef(desc.compute.module);
++		wgpuPipelineLayoutAddRef(desc.layout);
++		job->keys = std::move(compute_key_storage);
++		job->constants = std::move(compute_constants);
++		job->desc.compute.constants = job->constants.ptr();
++		WGPUCreateComputePipelineAsyncCallbackInfo callback = {};
++		callback.mode = WGPUCallbackMode_AllowSpontaneous;
++		callback.userdata1 = job;
++		callback.callback = WGComputeJob::completed;
++		wgpuDeviceCreateComputePipelineAsync(device, &job->desc, callback);
++	} else {
++		pipeline = wgpuDeviceCreateComputePipeline(device, &desc);
++	}
++	if (!job && !pipeline) {
 +		if (specialized_compute) {
 +			wgpuShaderModuleRelease(specialized_compute);
 +		}
@@ -13191,6 +13218,7 @@ index 00000000000..4dfde62ef96
 +	WGPipelineWrapper *pw = new WGPipelineWrapper();
 +	pw->type = WGPipelineWrapper::COMPUTE;
 +	pw->compute_handle = pipeline;
++	pw->compute_job = job;
 +	pw->shader = shader;
 +	pw->specialized_modules[SHADER_STAGE_COMPUTE] = specialized_compute;
 +	return PipelineID(pw);
@@ -13909,10 +13937,10 @@ index 00000000000..4dfde62ef96
 +#endif // WEBGPU_ENABLED
 diff --git a/drivers/webgpu/rendering_device_driver_webgpu.h b/drivers/webgpu/rendering_device_driver_webgpu.h
 new file mode 100644
-index 00000000000..ce64a0914d7
+index 00000000000..80c956bc05e
 --- /dev/null
 +++ b/drivers/webgpu/rendering_device_driver_webgpu.h
-@@ -0,0 +1,956 @@
+@@ -0,0 +1,951 @@
 +/**************************************************************************/
 +/*  rendering_device_driver_webgpu.h                                      */
 +/**************************************************************************/
@@ -14052,12 +14080,7 @@ index 00000000000..ce64a0914d7
 +	// buffer_update() goes through RD staging buffers and used to issue one
 +	// wgpuQueueWriteBuffer per update (~60/frame for the TPS demo). Coalescing the
 +	// pending ranges per destination buffer turns that into a handful of calls.
-+	struct PendingBufferWrite {
-+		WGBuffer *buffer = nullptr;
-+		uint32_t offset = 0;
-+		uint32_t end = 0;
-+	};
-+	LocalVector<PendingBufferWrite> pending_buffer_writes;
++	LocalVector<WGBuffer *> pending_buffer_writes;
 +
 +	Capabilities capabilities;
 +	MultiviewCapabilities multiview_capabilities;
@@ -20888,10 +20911,10 @@ index 00000000000..05f35d7bc43
 +#endif // TINT_WRAPPER_H
 diff --git a/drivers/webgpu/webgpu_objects.h b/drivers/webgpu/webgpu_objects.h
 new file mode 100644
-index 00000000000..021597c478d
+index 00000000000..acece194a21
 --- /dev/null
 +++ b/drivers/webgpu/webgpu_objects.h
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,594 @@
 +/**************************************************************************/
 +/*  webgpu_objects.h                                                      */
 +/**************************************************************************/
@@ -20942,6 +20965,9 @@ index 00000000000..021597c478d
 +	uint64_t size = 0;
 +	WGPUBufferUsage usage = 0;
 +	uint8_t *shadow_map = nullptr; // For CPU-side mapping emulation.
++	// Queued upload survives unmap until the next submit. Zero end means unqueued.
++	uint64_t upload_start = 0;
++	uint64_t upload_end = 0;
 +	bool map_dirty = false;
 +	bool is_readback = false;      // True for staging buffers that need GPU→CPU readback.
 +	bool map_complete = false;     // Set by async map callback.
@@ -21150,6 +21176,8 @@ index 00000000000..021597c478d
 +// Pipeline
 +// =============================================================================
 +
++struct WGComputeJob;
++
 +struct WGPipelineWrapper {
 +	enum Type { RENDER, COMPUTE };
 +	Type type = RENDER;
@@ -21157,6 +21185,7 @@ index 00000000000..021597c478d
 +		WGPURenderPipeline render_handle;
 +		WGPUComputePipeline compute_handle;
 +	};
++	WGComputeJob *compute_job = nullptr;
 +	WGShader *shader = nullptr;
 +	// Specialized shader modules created with pipeline-specific specialization constants.
 +	// If non-null, these are owned by this pipeline and must be released.
@@ -21389,13 +21418,15 @@ index 00000000000..021597c478d
 +		uint32_t mip_count = 1;
 +		uint32_t base_layer = 0;
 +		uint32_t layer_count = 1;
-+		uint32_t set_index = 0;
-+		uint32_t binding = 0;
++
++		bool operator==(const ComputeTexUse &p_other) const {
++			return texture == p_other.texture && base_mip == p_other.base_mip && mip_count == p_other.mip_count &&
++					base_layer == p_other.base_layer && layer_count == p_other.layer_count;
++		}
 +	};
-+	ComputeTexUse compute_scope_written[MAX_COMPUTE_SCOPE_TEXTURES] = {};
-+	uint32_t compute_scope_written_count = 0;
-+	ComputeTexUse compute_scope_read[MAX_COMPUTE_SCOPE_TEXTURES] = {};
-+	uint32_t compute_scope_read_count = 0;
++	// Keep capacity across passes. A single dispatch can span several sets.
++	LocalVector<ComputeTexUse> compute_scope_written;
++	LocalVector<ComputeTexUse> compute_scope_read;
 +	// Usage the currently-bound compute descriptor sets will have at the next
 +	// dispatch. Accumulated when the sets are bound (the UniformSet object may be
 +	// freed before the dispatch, so it must not be dereferenced later).
@@ -21407,12 +21438,10 @@ index 00000000000..021597c478d
 +	};
 +	ComputeSetUsage pending_compute_set[MAX_BIND_GROUPS];
 +	void reset_compute_scope() {
-+		compute_scope_written_count = 0;
-+		compute_scope_read_count = 0;
-+		for (uint32_t i = 0; i < MAX_BIND_GROUPS; i++) {
-+			pending_compute_set[i].read_count = 0;
-+			pending_compute_set[i].written_count = 0;
-+		}
++		// Internal pass restarts restore the bindings. Only pipeline changes
++		// invalidate pending_compute_set (see reset_pending_compute_usage).
++		compute_scope_written.clear();
++		compute_scope_read.clear();
 +	}
 +	void reset_pending_compute_usage() {
 +		for (uint32_t i = 0; i < MAX_BIND_GROUPS; i++) {

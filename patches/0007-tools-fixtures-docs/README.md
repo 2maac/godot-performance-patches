@@ -5,7 +5,7 @@
 | Layer paths | engine-tree `tools/` (14 files), `tests/` (8), `test_project/` (16), `docs/` (13), `webgpu/` (198), engine-tree `.gitignore` + `.gitattributes` |
 | Files covered | **251 listed paths**; the authoritative list is [`0007-tools-fixtures-docs.layer`](0007-tools-fixtures-docs.layer) (sorted, engine-root-relative; the diff is [`0007-tools-fixtures-docs.patch`](0007-tools-fixtures-docs.patch)) |
 | Order | **7 of 10** — applied after `0006-thirdparty-vendored`, before `0099-misc` |
-| Upstream base | upstream Godot master `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"), pinned in `../upstream.lock` |
+| Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Related layers | [`0001-modules-grit`](../0001-modules-grit/README.md) (Grit export plugin: the consumer of `grit_build.py`), [`0003-web-html5-fast-export`](../0003-web-html5-fast-export/README.md), [`0004-webgpu-driver`](../0004-webgpu-driver/README.md), [`0005-engine-renderer-patches`](../0005-engine-renderer-patches/README.md) (PCK-encryption implementation), [root README](../../README.md) |
 
 **Not to be confused with repo tooling or the repo's old `docs/`.** The repo-root
@@ -292,7 +292,7 @@ the release build tree — the binary name is still `bin/godot.macos.editor.arm6
 rebuilt):
 
 ```sh
-git worktree add --detach /tmp/godot48-tests 7c97c297793ce4711679491d34693a5719a79ebe
+git worktree add --detach /tmp/godot48-tests 6b1d9928daae3867beddb1110a99468b4b09cf34
 ./tools/apply.sh /tmp/godot48-tests
 STAGE_EDITOR=0 bash /tmp/godot48-tests/tools/build-editor.sh -Engine /tmp/godot48-tests tests=yes
 
@@ -482,7 +482,7 @@ check out with CRLF line endings.
 ## 6. Changing or regenerating this layer
 
 1. **Edit an applied tree**, not the bundle. Work in `/tmp` (the root README uses
-   `/tmp/godot48-rc1`): apply the stack, edit the engine-tree file, rebuild.
+   `/tmp/godot48-patched`): apply the stack, edit the engine-tree file, rebuild.
 2. **New paths must be added to the `.layer`** — keep it sorted, engine-root-relative, one path per
    line; the layer union must cover every changed file (0 uncovered). `tools/make-patches.sh`
    regenerates a layer as `git diff --binary <pinned commit> -- <listed paths>`; untracked files are
@@ -490,7 +490,7 @@ check out with CRLF line endings.
    `test_project/.godot` cache) — unlisted files silently disappear from the patch.
 3. **Regenerate and round-trip** from the repo root:
    ```sh
-   ./tools/make-patches.sh /tmp/godot48-rc1         # rewrites patches/*/*.patch
+   ./tools/make-patches.sh /tmp/godot48-patched         # rewrites patches/*/*.patch
    /tmp/fg-verify/roundtrip.sh --from-scratch       # external harness: expects byte-identical patches
    ```
 4. **Rebuild what the change affects**: the editor via `tools/build-editor.sh`; templates are rebuilt
@@ -535,7 +535,7 @@ for name in ('/tmp/enc/index.wasm', '/tmp/enc/index.pck'):
     print(name, open(name, 'rb').read().count(key))   # expect 0 0
 PY
 # boot: serve with COOP/COEP, drive headless Chrome, expect
-#   Godot Engine v4.8.rc.custom_build [<stack hash>] and 0 errors; then export the same preset
+#   Godot Engine v4.8.stable.custom_build [<stack hash>] and 0 errors; then export the same preset
 #   again without restarting the editor — the second pack must boot too (fresh pack key)
 ```
 

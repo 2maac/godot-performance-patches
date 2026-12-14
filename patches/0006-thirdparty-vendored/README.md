@@ -6,7 +6,7 @@
 | Files covered | **1,221 listed paths** — 1,217 added files + 4 modified files (`thirdparty/README.md`, three `thirdparty/amd-fsr2/shaders/*`); the authoritative path list is [`0006-thirdparty-vendored.layer`](0006-thirdparty-vendored.layer) |
 | Patch size | 15,160,385 B / 365,086 diff lines — large only because it is verbatim vendored source, not because of hand-written changes |
 | Order | Layer **6 of 10**, applied after [`0005-engine-renderer-patches`](../0005-engine-renderer-patches/README.md), before [`0007-tools-fixtures-docs`](../0007-tools-fixtures-docs/README.md) (no renumbering, ever) |
-| Upstream base | Godot `7c97c297793ce4711679491d34693a5719a79ebe` (4.8-rc1 bump, pinned in [`../upstream.lock`](../upstream.lock)) |
+| Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Consumed by | [`0004-webgpu-driver`](../0004-webgpu-driver/README.md) — its `drivers/webgpu/SCsub` is the build wiring for these trees |
 | Related layers | `0004` (WebGPU driver + `SCsub`), `0005` (SPIRV-Headers files, MABA 3T port, FSR 2.2), `0007` (WGSL fixtures + `webgpu/notes/*` and `webgpu/tests/*`), `0099` (tree hygiene) |
 
@@ -345,7 +345,7 @@ Totals: 825 (tint) + 389 (spirv-tools) + 3 (maba) + 3 (fsr2) + 1 (README) = **1,
    from `git diff`; `tools/make-patches.sh` marks untracked paths intent-to-add, so a missing entry
    silently drops the file). Remove deleted paths, keep entries sorted/one per line.
 7. **Regenerate and round-trip.** In the patched tree:
-   `./tools/make-patches.sh /tmp/godot48-rc1`, then apply the bundle from scratch with
+   `./tools/make-patches.sh /tmp/godot48-patched`, then apply the bundle from scratch with
    [`../../tools/apply.sh`](../../tools/apply.sh) on a pristine checkout at the pinned base and
    confirm the regenerated `.patch` files are byte-identical and the applied tree matches the build
    tree for this layer's paths (`git status`/`git diff` clean there). Do not bump the upstream pin

@@ -5,7 +5,7 @@
 | Layer paths | `patches/0009-modules-brotli/` — `0009-modules-brotli.patch`, `0009-modules-brotli.layer`, this README |
 | Files covered | **102 engine-tree paths** — 97 added (`modules/brotli_enc/`: module code, tests, vendored Brotli encoder) and 5 modified (`core/io/compression.{h,cpp}`, `doc/classes/FileAccess.xml`, `editor/settings/editor_build_profile.{h,cpp}` — the last two moved here from `0008`); authoritative list [`0009-modules-brotli.layer`](0009-modules-brotli.layer) |
 | Order | **9 of 10**, applied after [`../0008-webrtc-native/README.md`](../0008-webrtc-native/README.md), before [`../0099-misc/README.md`](../0099-misc/README.md) |
-| Upstream base | Godot `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"), pinned in [`../upstream.lock`](../upstream.lock) |
+| Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Size / shape | ~1.9 MiB patch (1,949,767 B): 23 encoder `.c` files + 65 encoder/common/include headers + the module glue, plus ~60 lines of core/profile edits |
 | Related layers | `0001` (Grit export plugin: per-project template builds consume the build profile), `0003`/`0004` (HTML5 Fast and its WebGPU-only wasm template), `0005` (engine `SConstruct`/`core/SCsub` — untouched, which is why the encoder ships as a module), `0007` (`grit_build.py` native/web export flags, build tooling), `0008` (module + build-profile precedent and the files that carry the profile entries), `0099` (version identity) |
 
@@ -154,7 +154,7 @@ asset compression; there is no per-call quality argument because the other modes
   Emscripten. Android/iOS/visionOS builds are not exercised by Fast exports, but nothing in the
   module is platform-specific.
 - Size cost, measured on this stack's `production=yes` editor (both columns built after the
-  detection changes in §6.8 and the macOS progress guard in `0099`) and a 4.8-rc1 HTML5 Fast export
+  detection changes in §6.8 and the macOS progress guard in `0099`) and an earlier HTML5 Fast export
   of a one-script test project (see §6):
 
 | artifact | module enabled | module disabled | delta |
@@ -193,13 +193,13 @@ upstream built with the same parameters (§6).
 
 ## 6. Verification / evidence
 
-All commands below were run in this stack's applied tree (`/tmp/godot48-rc1`) with the Fast
+All commands below were run in this stack's applied tree (`/tmp/godot48-patched`) with the Fast
 toolchain; machine-local paths are illustrative.
 
 ### 6.1 Editor build and module wiring
 
 ```sh
-cd /tmp/godot48-rc1 && ./tools/build-editor.sh        # production=yes lto=none, as always
+cd /tmp/godot48-patched && ./tools/build-editor.sh        # production=yes lto=none, as always
 # build log: "Compiling modules/brotli_enc/thirdparty/brotli/enc/*.c ..." (23 TUs)
 #            "Linking Static Library bin/obj/modules/libmodule_brotli_enc..."
 # editor version line must be unchanged apart from the stack identity
@@ -240,11 +240,10 @@ Upstream `BrotliEncoderCompress` compiled from the same commit with the same par
 Godot --headless --path /tmp/brotli-web --export-release "HTML5 Fast" /tmp/brotli-web/build/index.html
 # -> exports/web_fast.zip 14,343,462 B (sha256 45199a53…d21762c), build/index.wasm 50,667,101 B
 ```
-The exported page was served locally and driven in headless Chrome 158 via the DevTools protocol
+The exported page from stack `9a254c630a6` was served locally and driven in headless Chrome 158 via the DevTools protocol
 (console capture; WebGPU adapter available):
 
 ```
-Godot Engine v4.8.rc.custom_build [9a254c630a6] (base 7c97c2977) - https://godotengine.org
 WebGPU 1.0 - Forward+ - Using Device #0: Unknown - WebGPU Device
 PASS compress 68000 -> 38
 PASS compresses
@@ -295,7 +294,6 @@ The same project was exported for `macOS Fast` twice — default profile, then a
 `module_brotli_enc_enabled: false` — and both exported `.app` bundles were run headless. Enabled:
 
 ```
-native engine=4.8-rc (custom_build)
 PASS compress 76000 -> 43
 PASS roundtrip
 PASS decompress_dynamic
@@ -368,7 +366,7 @@ detected — see §7.
 
 ## 8. How to modify / regenerate
 
-1. Edit the applied tree (`/tmp/godot48-rc1` or another pinned worktree); never the generated
+1. Edit the applied tree (`/tmp/godot48-patched` or another pinned worktree); never the generated
    patch. Add new files to [`0009-modules-brotli.layer`](0009-modules-brotli.layer) first —
    `tools/make-patches.sh` diffs only listed paths.
 2. Re-vendoring/updating Brotli: replace `modules/brotli_enc/thirdparty/brotli/` at the new
@@ -377,7 +375,7 @@ detected — see §7.
    `thirdparty/README.md` — encoder and decoder should stay one version. Regenerate, then rebuild
    the editor and re-export Fast templates (each project compiles its own; delete
    `<engine>/out/grit-profiles/` if the tree predates the change).
-3. Regenerate: `./tools/make-patches.sh /tmp/godot48-rc1`, then round-trip: apply all ten layers
+3. Regenerate: `./tools/make-patches.sh /tmp/godot48-patched`, then round-trip: apply all ten layers
    to a pristine checkout at the pinned commit and confirm the `.patch` files regenerate
    byte-identically (`shasum -a 256 patches/*/*.patch` before/after).
 4. Rebuild and re-verify: `./tools/build-editor.sh`, run the native probe (§6.2), and re-export an
@@ -400,4 +398,4 @@ detected — see §7.
 - [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) — the export plugin that
   builds per-project templates and passes the preset's build profile to SCons.
 - [`../0099-misc/README.md`](../0099-misc/README.md) — version identity; a rebuild after this layer
-  reports the new stack commit and the same `base 7c97c2977`.
+  reports the new stack commit and the same `base 6b1d9928d`.

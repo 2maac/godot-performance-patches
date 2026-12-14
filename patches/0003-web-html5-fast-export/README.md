@@ -3,7 +3,7 @@
 **Layer paths:** `patches/0003-web-html5-fast-export/` (this directory)
 **Files covered:** 19 paths (authoritative list: [`0003-web-html5-fast-export.layer`](0003-web-html5-fast-export.layer); the diff is [`0003-web-html5-fast-export.patch`](0003-web-html5-fast-export.patch))
 **Order:** 3 of 10 — applied after `../0002-modules-cffi/README.md` and before `../0004-webgpu-driver/README.md`
-**Upstream base:** `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"; see [`../upstream.lock`](../upstream.lock))
+**Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
 **Related layers:**
 - [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) — creates the `HTML5 Fast` preset, drives the per-project template build, supplies its PCK key. [`../0004-webgpu-driver/README.md`](../0004-webgpu-driver/README.md) — the WebGPU driver, the only renderer an HTML5 build can run.
 - [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) — `rendering_method.web`, renderer/main.cpp options, 44-texture cluster gate, PCK decode, WebGPU settings. [`../0007-tools-fixtures-docs/README.md`](../0007-tools-fixtures-docs/README.md) — `tools/grit_build.py`: build flags, zip assembly, memory-ceiling sizing, `GRIT_JOBS`.
@@ -254,6 +254,16 @@ re-export both (V1/MD5 is refused).
 
 ## 5. Configuration and build
 
+The HTML5 export embeds `platform/web/export/grit_warmup.js` in `grit_warmup.js.gen.h`.
+Keep the two raw strings in that header in sync with
+[shell_warmup.js](../../tools/webgpu_pipeline_warmup/shell_warmup.js) and
+[export_bake.py](../../tools/webgpu_pipeline_warmup/export_bake.py).
+Rebuild the editor after changes. Background and Blocking exports use
+`webgpu/auto_bake_manifest` by default. A local preview captures a portable
+manifest for WebGPU browsers on macOS, Windows and Linux. Missing captures
+fall back to browser-side learning. See the [warm-up guide](../../tools/webgpu_pipeline_warmup/README.md)
+for additional scenes and optional target overrides.
+
 **HTML5 Fast template build** — what `tools/grit_build.py` runs per project (release shown; the
 helper also appends `threads=yes|no` and any `GRIT_*` extras):
 
@@ -361,7 +371,7 @@ node /tmp/fg-verify/cdp.mjs --url 'http://127.0.0.1:8325/index.html' \
 Expected on a clean run (only the banner shape is stable; renderer wording is from the recorded
 2026-12-04/05 checks):
 
-- banner `Godot Engine v4.8.rc.custom_build [<stack commit>] (base 7c97c2977, <date> UTC) - https://godotengine.org`,
+- banner `Godot Engine v4.8.stable.custom_build [<stack commit>] (base 6b1d9928d, <date> UTC) - https://godotengine.org`,
   a rendering line naming WebGPU + Forward+ (recorded as `WebGPU 1.0 - Forward+`), and
   `Build configuration: Emscripten <ver>, multi-threaded|single-threaded, no GDExtension support`;
 - `0` console errors: no `WebGPU is not supported in this browser`, no

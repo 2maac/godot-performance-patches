@@ -3,7 +3,7 @@
 **Layer paths:** `patches/0004-webgpu-driver/` (this directory)
 **Files covered:** 37 listed paths — 36 currently change the tree (33 added, 3 modified) and 1 is listed but byte-identical to upstream (`platform/web/api/api.cpp`); authoritative list: [`0004-webgpu-driver.layer`](0004-webgpu-driver.layer)
 **Order:** 4 of 10 — applied after `../0003-web-html5-fast-export/README.md` and before `../0005-engine-renderer-patches/README.md`
-**Upstream base:** `7c97c297793ce4711679491d34693a5719a79ebe` ("Bump version to 4.8-rc"; see [`../upstream.lock`](../upstream.lock))
+**Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
 **Related layers:**
 - `../0003-web-html5-fast-export/README.md` — the web platform/export that builds and ships this driver.
 - `../0005-engine-renderer-patches/README.md` — engine-side renderer seams this driver plugs into (traits, async hooks, SDFGI/VoxelGI consumption, MABA effect, PCK decode); several `rendering_device*` / `main.cpp` files touched by this driver's feature work live there.
@@ -14,7 +14,7 @@ This is the layer that makes **Forward+ run in the browser**: a `RenderingDevice
 `RenderingContextDriver` pair targeting WebGPU through Emscripten's **emdawnwebgpu** (Dawn)
 port, plus the SPIR-V→WGSL translation path, the WebGPU project-settings section, and the
 asynchronous pipeline-compilation machinery. It is a rebase of the komm64 WebGPU driver to
-Godot 4.8-rc1 with local correctness/perf fixes.
+Godot 4.8-stable with local correctness/perf fixes.
 
 The web build is **WebGPU-only**: there is no WebGL 2 / Forward Mobile web backend (`0003`'s
 `detect.py` rejects it). Native builds keep Godot's normal Metal/Vulkan/D3D12 drivers; this
@@ -140,7 +140,13 @@ The HTML export shell detects WebGPU availability and shows a clear error if uns
 
 ---
 
-## 4. Async render pipeline compilation (on by default)
+### Runtime bookkeeping
+
+- Each destination buffer tracks the union of pending shadow writes. It enters the upload queue once per flush, in first-write order. The queued range is separate from the active mapping's dirty range.
+- Material sets with dynamic buffers can skip a render bind only when the group, offset count and every offset match the recorded state. Push-constant groups still use the ring offset. Starting a new subpass invalidates the render bind cache.
+- Compute dispatches compare pending texture uses directly with prior reads and writes. The pass retains unique texture, mip and layer ranges in reusable vectors. Internal pass restarts clear the history and retain the current sets. A pipeline switch resets the pending sets. The soft limit of 128 ranges per access type bounds search costs between dispatches.
+
+## 4. Async pipeline compilation (on by default)
 
 Source of truth: the engine-side trait + RD API are in `0005`; the driver implementation and the
 `webgpu/async_pipeline_compilation` setting are here.
@@ -205,6 +211,14 @@ creation blocks. It does not remove the other Web costs: shader-module creation 
 wasm and the browser's WGSL→HLSL compile), ubershader precompiles waited on by the loader, and
 the level asset load stay synchronous.
 
+**Compute pipelines.** With the same setting enabled, `compute_pipeline_create` starts
+`wgpuDeviceCreateComputePipelineAsync`. The driver retains the module, layout and specialization
+data until the pipeline wrapper and the callback have each released the job. At first bind,
+the driver consumes the completed handle or creates the exact pipeline synchronously. An early
+bind can therefore pay for both requests. Late results are released, including when a pipeline
+is freed before its first bind. Compute jobs use their own completion state and do not appear in
+the render completion queue. Disabling the setting restores synchronous driver creation.
+
 **Demo-side integration pattern (game-side, not tracked in this repo).** The engine-side async
 path hides pipeline compile time behind the ubershader fallback, but the loading screen still
 has to keep painting: after the level scene has loaded, instantiate it once behind the loading
@@ -244,7 +258,7 @@ the settings file; native templates do not register or read them.
 | `webgpu/debug/hitch_log_ms` | `0` | `[HITCH]` line for frames at/over this many ms (0 = off; used to be `rendering/webgpu/hitch_log_ms`). |
 | `webgpu/debug/perf_1hz` | `false` | 1 Hz `[PERF]`/`[PERF] create:` summary lines (frame stats plus cumulative shader/pipeline/Tint costs). |
 | `webgpu/debug/stats_interval_ms` | `0` | When > 0, prints a `[WebGPU] stats {…}` dump (shader/pipeline counts and timings, WGSL cache hits/misses, pending async pipelines) at this interval. |
-| `webgpu/async_pipeline_compilation` | `true` | Asynchronous render-pipeline compilation (see §4). Used to be `rendering/webgpu/async_pipeline_compilation`. |
+| `webgpu/async_pipeline_compilation` | `true` | Asynchronous render and compute pipeline compilation (see §4). Used to be `rendering/webgpu/async_pipeline_compilation`. |
 | `webgpu/warmup/ubershader_pipelines` | `false` | One-shot warm-up after the first drawn frame: precompile the renderer's ubershader pipeline set for the surfaces the renderer knows about. |
 | `webgpu/warmup/shader_variants` | `false` | One-shot warm-up after the first drawn frame: compile all enabled variants of the renderer's embedded shaders from source to SPIR-V. |
 
@@ -303,7 +317,7 @@ This is the condensed but complete record of the read-only driver audit that sta
 2026-12-01/02 GI parity work (the engine-side result is in
 [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) §"SDFGI /
 VoxelGI parity"). It exists here because most root causes were in this driver. **File:line
-numbers below are from the audit-time tree** (an instrumented `/tmp/godot48-rc1` checkout) and
+numbers below are from the audit-time tree** (an instrumented checkout) and
 will drift; the file names and mechanisms are the durable part. Confidence tags from the audit:
 **[CODE]** read in source, **[SPEC]** required by the WebGPU spec, **[HYP]** inferred.
 
@@ -495,7 +509,7 @@ exist when a project opts in.
 
 ```sh
 # 1. Apply the whole stack to a pristine upstream checkout (repo tools):
-git worktree add --detach /tmp/godot48-clean 7c97c297793ce4711679491d34693a5719a79ebe
+git worktree add --detach /tmp/godot48-clean 6b1d9928daae3867beddb1110a99468b4b09cf34
 ./tools/apply.sh /tmp/godot48-clean
 
 # 2. Build the editor (this layer's driver is not compiled into editors any more,
@@ -545,7 +559,7 @@ projects and parity harness; the reproducible checks that remain are:
 
 # Shader-compile sanity (headless Chrome/WebGPU, COOP/COEP hosting, e.g. via
 # /tmp/fg-verify/serve_coop.py + cdp.mjs if the external harness is available):
-# expect "Godot Engine v4.8.rc.custom_build [<stack hash>] (base 7c97c2977)" and
+# expect "Godot Engine v4.8.stable.custom_build [<stack hash>] (base 6b1d9928d)" and
 # "WebGPU 1.0 - Forward+".
 ```
 
@@ -556,7 +570,7 @@ pipelines; editor binary ~4 MB smaller after the shader-bake removal.
 ## 10. Gotchas
 
 - The driver README in-tree still says "Godot 4.6"; it is inherited upstream text — the stack
-  targets 4.8-rc1.
+  targets 4.8-stable.
 - WebGPU clamps out-of-bounds buffer/texture indices instead of discarding them; storage-buffer
   code needs explicit bounds checks (SDFGI occlusion SSBO does).
 - `texture_get_data`/`buffer_get_data` on WebGPU are frame-deferred and may return the previous

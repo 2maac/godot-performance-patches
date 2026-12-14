@@ -11,7 +11,7 @@
 **Order:** 5 of 10 — applied after `../0004-webgpu-driver/README.md` and before
 `../0006-thirdparty-vendored/README.md`. This is the largest "real code" layer (9,574 added /
 2,838 removed lines) and the one most future engine work will touch.
-**Upstream base:** `7c97c297793ce4711679491d34693a5719a79ebe` (see [`../upstream.lock`](../upstream.lock))
+**Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
 **Related layers:**
 - `../0001-modules-grit/README.md` — per-project template builds, export plugin that drives them.
 - `../0003-web-html5-fast-export/README.md` — web platform, threading, memory and hosting rules.
@@ -1501,7 +1501,7 @@ for name in ('/tmp/enc/index.wasm', '/tmp/enc/index.pck'):
     print(name, open(name, 'rb').read().count(key))             # expect 0 0
 PY
 # 4. boot as usual: serve with COOP/COEP and drive headless Chrome; expect
-#    "Godot Engine v4.8.rc.custom_build [<stack hash>]" and 0 script/validation errors
+#    "Godot Engine v4.8.stable.custom_build [<stack hash>]" and 0 script/validation errors
 # 5. in the export dialog, export the same preset a second time without closing the
 #    editor: the second pack must boot too (each export gets its own pack key)
 # 6. the same encrypted export as a native Fast preset (macOS Fast): the exported app
@@ -1681,7 +1681,7 @@ runnable `Game.exe` (evidence in [`../0007-tools-fixtures-docs/README.md`](../00
 
 ```sh
 # Apply to a pristine checkout and build the editor (tooling documented in layer 0007):
-git worktree add --detach /tmp/godot48-clean 7c97c297793ce4711679491d34693a5719a79ebe
+git worktree add --detach /tmp/godot48-clean 6b1d9928daae3867beddb1110a99468b4b09cf34
 ./tools/apply.sh /tmp/godot48-clean
 cd /tmp/godot48-clean && STAGE_EDITOR=0 ./tools/build-editor.sh
 
@@ -1726,7 +1726,7 @@ Invariants and rules:
 # 2. Clean editor build from a pristine checkout (see §9; the strongest test that the bundle applies)
 
 # 3. tests=yes suite (different build signature: use a scratch worktree, not the release tree)
-git worktree add --detach /tmp/godot48-tests 7c97c297793ce4711679491d34693a5719a79ebe
+git worktree add --detach /tmp/godot48-tests 6b1d9928daae3867beddb1110a99468b4b09cf34
 ./tools/apply.sh /tmp/godot48-tests
 STAGE_EDITOR=0 bash /tmp/godot48-tests/tools/build-editor.sh -Engine /tmp/godot48-tests tests=yes
 /tmp/godot48-tests/bin/godot.macos.editor.arm64 --headless --test \

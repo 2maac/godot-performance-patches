@@ -5,7 +5,7 @@
 | **Layer paths** | `patches/0001-modules-grit/` — [`0001-modules-grit.patch`](0001-modules-grit.patch), [`0001-modules-grit.layer`](0001-modules-grit.layer), this README |
 | **Files covered** | **39 engine-tree paths**, all *new files* (this layer patches no existing engine file). Authoritative list: [`0001-modules-grit.layer`](0001-modules-grit.layer); per-file descriptions in the [file map](#4-file-map). |
 | **Order** | **1 of 10**, applied first (`0001` … `0099`); nothing else in the stack may precede it. |
-| **Upstream base** | Godot master `7c97c297793ce4711679491d34693a5719a79ebe` (4.8.0-rc1); pin in [`../upstream.lock`](../upstream.lock). |
+| **Upstream base** | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | **Size / shape** | ~12,100 lines / 39 files / ~496 KiB patch; a self-contained engine module under `modules/grit/`. |
 | **Related layers** | **0007** (build helper + toolchain + all verification tooling this module calls), **0002/0003/0004/0005** (what the compiled template contains), **0099** (engine-side GDScript hooks, macOS Fast platform, Grit NOTICE/licence) — see [related layers](#8-related-layers). |
 
@@ -516,7 +516,7 @@ edit an applied engine tree → regenerate the bundle with the repo-level tool �
 trip → rebuild/export.
 
 1. **Edit the applied tree** (e.g. `/tmp/applytest-new`, a worktree at the pinned commit with the
-   whole stack applied, or the build tree `/tmp/godot48-rc1`). Keep changes inside
+   whole stack applied, or the build tree `/tmp/godot48-patched`). Keep changes inside
    `modules/grit/`; this layer must stay purely additive (if an engine-side hook is genuinely
    needed, it belongs to 0099/0005 and must be coordinated there).
 2. **If you add or remove a file**, edit
@@ -615,7 +615,7 @@ from the current tree and its history:
   wired into the build** (see §2.5): as shipped, `tests=yes` does not compile the Grit doctests,
   so do not claim a conformance run from this tree. Any pre-tidy Grit benchmarks (the old
   snapshots claimed "up to 80×" for selected functions) are **historical and not re-verified on
-  4.8-rc1** — do not repeat them as current facts.
+  4.8-stable** — do not repeat them as current facts.
 
 Commands that work with the current tree (the deterministic A/B demo projects that earlier Grit
 work used are not part of this repo; the stack's `test_project/` fixture lives in layer 0007):
@@ -623,7 +623,7 @@ work used are not part of this repo; the stack's `test_project/` fixture lives i
 ```sh
 # 1. Build the editor from the applied tree (needs the toolchain) and stage it.
 cd /path/to/applied-engine-tree && ./tools/build-editor.sh
-#    editor log must show: "Grit: Fast export tools active (build ..., base 7c97c2977)"
+#    editor log must show: "Grit: Fast export tools active (build ..., base 6b1d9928d)"
 
 # 2. Export a project with a Fast preset (headless). The preset is created by the
 #    export dialog on first open; Grit options are grit/enabled, grit/lto, grit/optimize.
