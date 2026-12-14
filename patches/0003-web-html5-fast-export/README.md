@@ -79,6 +79,14 @@ here; the layer file is authoritative and matches the patch headers (verify the 
     PWA option is off. `_build_pwa()` fills in the extracted service worker and writes
     `<name>.manifest.json`; the worker and offline page must therefore be in the per-project template
     zip (layer 0007 packs them — this is why PWA HTML5 exports work without a stock template).
+  - **Stale service worker self-heal** (`misc/dist/html/full-size.html`, the HTML shell packaged as
+    the template's `godot.html`): when `serviceWorker` is empty (PWA disabled), the page
+    unregisters any `*.service.worker.js` registration left on the origin by an earlier PWA export,
+    deletes its `<name>-sw-cache-*` caches (warm-up recordings and other site storage are left
+    alone) and reloads once into a clean load before the engine starts. Without it an old PWA
+    worker keeps controlling the page, intercepts fetches (`The FetchEvent for ... resulted in a
+    network error response`) and can serve outdated cached files. PWA-enabled exports keep using
+    the normal `engine.installServiceWorker()` path.
   - **Encryption** is not web-specific: the stock preset Encryption section (`enc_pck`,
     `enc_directory`, 64-hex key) is applied by the generic `save_pack()` in `export_project()`; the
     template side (keys baked into a white-box template, fresh per export) is layer 0001/0007 plus
@@ -251,6 +259,7 @@ re-export both (V1/MD5 is refused).
 | `platform/web/os_web.cpp` and `platform/web/os_web.h` | Removes `get_default_thread_pool_size()` (and its declaration); `add_frame_delay()` no-op (rAF pacing). |
 | `platform/web/web_main.cpp` | `max_fps` quarter-frame jitter in `main_loop_callback()`. |
 | `platform/web/doc_classes/EditorExportPlatformWeb.xml` | Drops the `custom_template/*` members. |
+| `misc/dist/html/full-size.html` and `misc/dist/html/webgpu-full-size.html` | Fast HTML shells: WebGPU-aware startup/feature checks, and `full-size.html` (packaged as the template's `godot.html`) removes a stale PWA service worker when PWA is disabled. |
 
 ## 5. Configuration and build
 

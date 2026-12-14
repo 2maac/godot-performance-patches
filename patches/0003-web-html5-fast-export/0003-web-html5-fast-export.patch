@@ -1,16 +1,107 @@
 diff --git a/misc/dist/html/full-size.html b/misc/dist/html/full-size.html
-index 92b2b82ee7e..f46c5f984b1 100644
+index 92b2b82ee7e..b4353830840 100644
 --- a/misc/dist/html/full-size.html
 +++ b/misc/dist/html/full-size.html
-@@ -111,6 +111,7 @@ body {
+@@ -107,13 +107,97 @@ body {
+ 			<div id="status-notice"></div>
+ 		</div>
+ 
++		<script>
++// Self-heal a stale Godot PWA service worker. When this export does not use a
++// service worker (PWA disabled), a *.service.worker.js left on this origin by
++// an earlier PWA export keeps controlling the page: it intercepts fetches
++// (console: "The FetchEvent for ... resulted in a network error response") and
++// can serve outdated cached files. Remove it and its <name>-sw-cache-* caches,
++// then reload once so the page loads without a controller.
++(function () {
++	const config = $GODOT_CONFIG;
++	if (config['serviceWorker'] || !('serviceWorker' in navigator) || typeof navigator.serviceWorker.getRegistrations !== 'function') {
++		return;
++	}
++	const RELOAD_FLAG = '__godot_stale_service_worker_reloaded';
++	const withTimeout = function (promise, ms) {
++		return Promise.race([
++			promise,
++			new Promise(function (resolve) {
++				setTimeout(function () { resolve(null); }, ms);
++			}),
++		]);
++	};
++	window.__godotStaleServiceWorkerCleanup = (async function () {
++		let removed = false;
++		try {
++			const registrations = await withTimeout(navigator.serviceWorker.getRegistrations(), 1500);
++			if (!registrations) {
++				// getRegistrations() stalled; the next load will try again.
++				return false;
++			}
++			for (const registration of registrations) {
++				const worker = registration.active || registration.waiting || registration.installing;
++				const script = (worker && worker.scriptURL) || '';
++				if (!/\.service\.worker\.js(\?|$)/.test(script)) {
++					continue;
++				}
++				if (await registration.unregister()) {
++					removed = true;
++				}
++			}
++		} catch (err) {
++			console.warn('[Godot] Stale service worker cleanup failed:', err);
++			return false;
++		}
++		if (!removed) {
++			try { sessionStorage.removeItem(RELOAD_FLAG); } catch (err) {}
++			return false;
++		}
++		try {
++			// Only Godot's PWA caches (<name>-sw-cache-*); warm-up recordings and
++			// other site storage stay untouched.
++			const keys = await caches.keys();
++			await Promise.all(keys.filter(function (key) {
++				return key.indexOf('-sw-cache-') !== -1;
++			}).map(function (key) {
++				return caches.delete(key);
++			}));
++		} catch (err) {
++			console.warn('[Godot] Could not clear stale service worker caches:', err);
++		}
++		let alreadyReloaded = false;
++		try {
++			alreadyReloaded = sessionStorage.getItem(RELOAD_FLAG) === '1';
++			if (!alreadyReloaded) {
++				sessionStorage.setItem(RELOAD_FLAG, '1');
++			}
++		} catch (err) {}
++		if (alreadyReloaded) {
++			// Never loop if the worker somehow survived a reload.
++			console.warn('[Godot] Stale service worker removed, but this page is still controlled; reload manually.');
++			try { sessionStorage.removeItem(RELOAD_FLAG); } catch (err) {}
++			return false;
++		}
++		console.log('[Godot] Removed a stale service worker from an earlier export; reloading.');
++		window.location.reload();
++		return true;
++	})();
++})();
++		</script>
+ 		<script src="$GODOT_URL"></script>
  		<script>
  const GODOT_CONFIG = $GODOT_CONFIG;
  const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
 +const GODOT_RENDERING_DRIVER = (GODOT_CONFIG['renderingDriver'] || '');
  const engine = new Engine(GODOT_CONFIG);
  
- (function () {
-@@ -162,8 +163,13 @@ const engine = new Engine(GODOT_CONFIG);
+-(function () {
++(async function () {
++	// If the self-heal above removed a stale service worker it reloads the page;
++	// wait for it so the game files are not loaded under the old worker.
++	if (window.__godotStaleServiceWorkerCleanup && await window.__godotStaleServiceWorkerCleanup) {
++		return;
++	}
+ 	const statusOverlay = document.getElementById('status');
+ 	const statusProgress = document.getElementById('status-progress');
+ 	const statusNotice = document.getElementById('status-notice');
+@@ -162,8 +246,13 @@ const engine = new Engine(GODOT_CONFIG);
  
  	const missing = Engine.getMissingFeatures({
  		threads: GODOT_THREADS_ENABLED,
@@ -24,7 +115,7 @@ index 92b2b82ee7e..f46c5f984b1 100644
  	if (missing.length !== 0) {
  		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
  			let serviceWorkerRegistrationPromise;
-@@ -197,8 +203,14 @@ const engine = new Engine(GODOT_CONFIG);
+@@ -197,8 +286,14 @@ const engine = new Engine(GODOT_CONFIG);
  		}
  	} else {
  		setStatusMode('progress');
