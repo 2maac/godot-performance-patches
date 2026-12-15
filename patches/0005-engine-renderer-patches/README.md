@@ -1,8 +1,8 @@
 # 0005-engine-renderer-patches — engine, renderer, editor and PCK patches
 
 **Layer paths:** `patches/0005-engine-renderer-patches/` (this directory)
-**Files covered:** 169 listed paths, of which 162 currently differ from upstream (20 added,
-133 modified, 9 deleted) and 7 are listed but are byte-identical to upstream (see §3):
+**Files covered:** 171 listed paths, of which 164 currently differ from upstream (20 added,
+135 modified, 9 deleted) and 7 are listed but are byte-identical to upstream (see §3):
 `editor/export/shader_baker/shader_baker_export_plugin.cpp`,
 `...plugin.h`, `editor/shader/shader_baker/SCsub`, `effects/tone_mapper.cpp`,
 `forward_mobile/scene_forward_mobile{,_inc}.glsl`,
@@ -1643,6 +1643,9 @@ feature.
   `platform/linuxbsd/grit_glibc_compat.c`.
 - Platform export cleanups: `platform/linuxbsd/export/{export.cpp,export_plugin_fast.h}`,
   `platform/windows/{SCsub,display_server_windows.cpp,export/*,godot.ico}`.
+- **StyleBoxFlat AA for sharp-cornered boxes**: `scene/resources/style_box_flat.cpp` now enables
+  StyleBoxFlat antialiasing whenever `anti_aliasing` is true, even without rounded corners or
+  skew; `doc/classes/StyleBoxFlat.xml` updates the property description to match.
 - Misc engine fixes: `core/io/logger.cpp`, `core/os/secure_memory.*`,
   `core/object/{object.h,worker_thread_pool.cpp}`, `core/variant/variant*.h`,
   `scene/{3d/physics/soft_body_3d.cpp,gui/color_picker.*,gui/file_dialog.*,main/viewport.*,

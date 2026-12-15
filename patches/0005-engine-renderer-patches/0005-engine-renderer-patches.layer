@@ -27,6 +27,7 @@ core/variant/variant_internal.h
 doc/classes/OS.xml
 doc/classes/ProjectSettings.xml
 doc/classes/RenderingServer.xml
+doc/classes/StyleBoxFlat.xml
 doc/classes/Viewport.xml
 doc/classes/WorkerThreadPool.xml
 drivers/apple/thread_apple.cpp
@@ -74,6 +75,7 @@ scene/gui/file_dialog.h
 scene/main/viewport.cpp
 scene/main/viewport.h
 scene/resources/compressed_texture.cpp
+scene/resources/style_box_flat.cpp
 servers/display/display_server.cpp
 servers/rendering/renderer_rd/cluster_builder_rd.cpp
 servers/rendering/renderer_rd/cluster_builder_rd.h

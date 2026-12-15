@@ -3107,6 +3107,19 @@ index f373a64a7a3..e88f78cfa18 100644
  			Represents the size of the [enum ViewportScaling3DMode] enum.
  		</constant>
  		<constant name="VIEWPORT_UPDATE_DISABLED" value="0" enum="ViewportUpdateMode">
+diff --git a/doc/classes/StyleBoxFlat.xml b/doc/classes/StyleBoxFlat.xml
+index 8c484f22632..f7d0a0e0ef7 100644
+--- a/doc/classes/StyleBoxFlat.xml
++++ b/doc/classes/StyleBoxFlat.xml
+@@ -95,7 +95,7 @@
+ 	</methods>
+ 	<members>
+ 		<member name="anti_aliasing" type="bool" setter="set_anti_aliased" getter="is_anti_aliased" default="true">
+-			Antialiasing draws a small ring around the edges, which fades to transparency. As a result, edges look much smoother. This is only noticeable when using rounded corners or [member skew].
++			Antialiasing draws a small ring around the edges, which fades to transparency. As a result, edges look much smoother. This applies to all edges, including boxes with sharp corners and no [member skew].
+ 			[b]Note:[/b] When using beveled corners with 45-degree angles ([member corner_detail] = 1), it is recommended to set [member anti_aliasing] to [code]false[/code] to ensure crisp visuals and avoid possible visual glitches.
+ 		</member>
+ 		<member name="anti_aliasing_size" type="float" setter="set_aa_size" getter="get_aa_size" default="1.0">
 diff --git a/doc/classes/Viewport.xml b/doc/classes/Viewport.xml
 index 57618f2eeb1..469504cc7ed 100644
 --- a/doc/classes/Viewport.xml
@@ -9700,6 +9713,25 @@ index 5db54a3f335..407b40eedc9 100644
  }
  
  bool CompressedTexture2D::is_pixel_opaque(int p_x, int p_y) const {
+diff --git a/scene/resources/style_box_flat.cpp b/scene/resources/style_box_flat.cpp
+index 17fb850bf75..20d103027c0 100644
+--- a/scene/resources/style_box_flat.cpp
++++ b/scene/resources/style_box_flat.cpp
+@@ -468,10 +468,10 @@ void StyleBoxFlat::draw(RID p_canvas_item, const Rect2 &p_rect) const {
+ 		return;
+ 	}
+ 
+-	const bool rounded_corners = (corner_radius[0] > 0) || (corner_radius[1] > 0) || (corner_radius[2] > 0) || (corner_radius[3] > 0);
+-	// Only enable antialiasing if it is actually needed. This improves performance
+-	// and maximizes sharpness for non-skewed StyleBoxes with sharp corners.
+-	const bool aa_on = (rounded_corners || !skew.is_zero_approx()) && anti_aliased;
++	// Fast Godot: apply antialiasing even when no corner radius is set.
++	// Upstream only enables AA for rounded corners or skew, which leaves
++	// sharp-cornered panels aliased. The property toggle still disables it.
++	const bool aa_on = anti_aliased;
+ 
+ 	const bool blend_on = blend_border && draw_border;
+ 
 diff --git a/servers/display/display_server.cpp b/servers/display/display_server.cpp
 index d363550e2b1..43aa8c81733 100644
 --- a/servers/display/display_server.cpp
