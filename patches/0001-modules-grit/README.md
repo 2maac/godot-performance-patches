@@ -323,9 +323,9 @@ Before any template work, `prepare_export` also:
 
 * fills an empty PCK-encryption include filter with `*` when encryption is on
   (`_ensure_pck_encryption_filters`, mirroring the export dialog);
-* for HTML5 Fast, runs `EditorExportPlatformWeb::get_gdscript_cffi_usage_error(true)` and the
-  `rendering/renderer/rendering_method.web == "forward_plus"` check (helpers from **0003**;
-  the normaliser is from **0005**), refusing the export before the expensive build;
+* for HTML5 Fast, runs the `rendering/renderer/rendering_method.web == "forward_plus"` check
+  (the normaliser is from **0005**), refusing the export before the expensive build (the old
+  CFFI pre-flight was removed once the web CFFI runtime shipped in **0002**);
 * resolves the engine tree and refuses an export when the engine source or the toolchain lives
   **inside the project** (it would be scanned, compiled and packed as game content), naming a
   leftover checkout found under `res://` by its `SConstruct` + `tools/grit_build.py`;
@@ -761,12 +761,12 @@ scripts that used to exercise exported Fast builds.
   key generation for the template), `tools/build-editor.sh`/`stage_editor.sh`, the toolchain
   download scripts, `test_project/`. Change an argument on either side only together.
 * [`../0002-modules-cffi/README.md`](../0002-modules-cffi/README.md) — CFFI module; web Fast
-  templates are built `module_cffi_enabled=no`, which is why the Grit export plugin runs the
-  CFFI pre-flight for HTML5.
+  templates now include the API-compatible web runtime, so Grit no longer pre-flights or rejects
+  HTML5 projects that use CFFI.
 * [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md) — the
   `HTML5 Fast` platform (`EditorExportPlatformWebFast`, `res://exports/web_fast.zip`), the
-  `get_gdscript_cffi_usage_error()` helper used by Grit's pre-flight, and the web target flags
-  Grit's template build inherits.
+  JavaScriptBridge callback return propagation the web CFFI callbacks use, and the web target
+  flags Grit's template build inherits.
 * [`../0004-webgpu-driver/README.md`](../0004-webgpu-driver/README.md) — the WebGPU/Forward+
   renderer that every HTML5 Fast template links; irrelevant to the compiler, relevant to what
   "Grit builds" produces.

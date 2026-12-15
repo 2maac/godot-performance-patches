@@ -805,7 +805,7 @@ index fa17b6c7c21..a4ac9c140da 100644
  	EditorExport::get_singleton()->add_export_platform(platform);
  }
 diff --git a/platform/web/export/export_plugin.cpp b/platform/web/export/export_plugin.cpp
-index 7b130205a65..8330a4d4e7b 100644
+index 7b130205a65..165c07c0863 100644
 --- a/platform/web/export/export_plugin.cpp
 +++ b/platform/web/export/export_plugin.cpp
 @@ -32,11 +32,13 @@
@@ -874,7 +874,7 @@ index 7b130205a65..8330a4d4e7b 100644
  
  	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "variant/extensions_support"), false)); // GDExtension support.
  	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "variant/thread_support"), false, true)); // Thread support (i.e. run with or without COEP/COOP headers).
-@@ -392,25 +410,244 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options)
+@@ -392,27 +410,47 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options)
  	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "progressive_web_app/icon_512x512", PROPERTY_HINT_FILE, "*.png,*.webp,*.svg"), ""));
  	r_options->push_back(ExportOption(PropertyInfo(Variant::COLOR, "progressive_web_app/background_color", PROPERTY_HINT_COLOR_NO_ALPHA), Color()));
  
@@ -893,14 +893,19 @@ index 7b130205a65..8330a4d4e7b 100644
 -	bool advanced_options_enabled = p_preset->are_advanced_options_enabled();
 -	if (p_option == "custom_template/debug" || p_option == "custom_template/release") {
 -		return advanced_options_enabled;
+-	}
 +String EditorExportPlatformWeb::get_name() const {
 +	return "Web";
 +}
-+
+ 
+-	if (p_option == "threads/godot_pool_size" || p_option == "threads/emscripten_pool_size") {
+-		return p_preset->get("variant/thread_support").operator bool();
 +String EditorExportPlatformWeb::_get_web_target_renderer(const EditorExportPreset *p_preset) const {
 +	if (p_preset == nullptr) {
 +		return String();
-+	}
+ 	}
+-
+-	return true;
 +	// The project's `rendering/renderer/rendering_method.web` override decides
 +	// which driver the exported HTML requests; fall back to the base method when
 +	// the override is absent. EditorExportPreset::get_project_setting() is not
@@ -909,10 +914,12 @@ index 7b130205a65..8330a4d4e7b 100644
 +	String target_renderer = const_cast<EditorExportPreset *>(p_preset)->get_project_setting("rendering/renderer/rendering_method.web");
 +	if (target_renderer.is_empty()) {
 +		target_renderer = GLOBAL_GET("rendering/renderer/rendering_method");
- 	}
++	}
 +	return ProjectSettings::normalize_web_rendering_method(target_renderer);
-+}
-+
+ }
+ 
+-String EditorExportPlatformWeb::get_name() const {
+-	return "Web";
 +String EditorExportPlatformWeb::_get_web_rendering_method_error(const EditorExportPreset *p_preset) const {
 +	if (p_preset == nullptr) {
 +		return String();
@@ -922,215 +929,13 @@ index 7b130205a65..8330a4d4e7b 100644
 +		return String();
 +	}
 +	return vformat(TTR("Unsupported Web rendering method \"%s\". Set rendering/renderer/rendering_method.web to \"forward_plus\" (WebGPU)."), target_renderer);
-+}
- 
--	if (p_option == "threads/godot_pool_size" || p_option == "threads/emscripten_pool_size") {
--		return p_preset->get("variant/thread_support").operator bool();
-+namespace {
-+
-+// GDScript-visible classes registered by modules/cffi/register_types.cpp (the CFFI
-+// module's 14 classes). The web templates are built with module_cffi_enabled=no, so
-+// a script that names any of them fails to load in an HTML5 export. Keep this list in
-+// sync with that file and docs/GDSCRIPT_API_ADDITIONS.md.
-+const char *const cffi_gdscript_names[] = {
-+	"CFFI",
-+	"CFFIScope",
-+	"CFFILibraryHandle",
-+	"CFFIFunction",
-+	"CFFICallableFunction",
-+	"CFFIType",
-+	"CFFIArrayType",
-+	"CFFIPointerType",
-+	"CFFIStructType",
-+	"CFFIPointer",
-+	"CFFISpan",
-+	"CFFIOwnedArray",
-+	"CFFIOwnedValue",
-+	"StreamPeerCFFIPointer",
-+};
-+
-+bool _gdscript_token_is_cffi(const String &p_token) {
-+	for (const char *const name : cffi_gdscript_names) {
-+		if (p_token == name) {
-+			return true;
-+		}
- 	}
-+	return false;
-+}
- 
--	return true;
-+// Textual scan of one GDScript source: skips comments and string literals and
-+// reports the line of the first code token that names a CFFI class or the CFFI
-+// singleton. Textual on purpose — the exporter cannot compile the scripts it ships,
-+// and a feature-gated CFFI branch cannot be told apart from an unconditional one
-+// without a full analysis. Being conservative is the point: the alternative is
-+// shipping a build that fails to load its own scripts.
-+bool _gdscript_source_uses_cffi(const String &p_source, int &r_line) {
-+	// Cheap rejection for the common case (a project that does not use CFFI at all):
-+	// only files that contain the substring at all get tokenized.
-+	if (p_source.find("CFFI") == -1) {
-+		return false;
-+	}
-+	const int length = p_source.length();
-+	const char32_t *source = p_source.get_data();
-+	int line = 1;
-+	int i = 0;
-+	// A raw string (r"..." / r"""...""") does not process backslash escapes, so the
-+	// scan has to know whether the quote it is entering is raw.
-+	bool raw_string = false;
-+	while (i < length) {
-+		const char32_t c = source[i];
-+		if (c == U'\n') {
-+			line++;
-+			i++;
-+			raw_string = false;
-+		} else if (c == U'#') {
-+			while (i < length && source[i] != U'\n') {
-+				i++;
-+			}
-+		} else if (c == U'"' || c == U'\'') {
-+			const bool triple = (i + 2 < length) && source[i + 1] == c && source[i + 2] == c;
-+			i += triple ? 3 : 1;
-+			while (i < length) {
-+				if (source[i] == U'\n') {
-+					line++;
-+					i++;
-+					// Only triple-quoted strings may span lines; an unterminated
-+					// single-line string must not swallow the rest of the file.
-+					if (!triple) {
-+						break;
-+					}
-+				} else if (!raw_string && source[i] == U'\\') {
-+					i += 2;
-+				} else if (source[i] == c) {
-+					if (!triple) {
-+						i++;
-+						break;
-+					}
-+					if (i + 2 < length && source[i + 1] == c && source[i + 2] == c) {
-+						i += 3;
-+						break;
-+					}
-+					i++;
-+				} else {
-+					i++;
-+				}
-+			}
-+			raw_string = false;
-+		} else if (is_ascii_identifier_char(c)) {
-+			const int start = i;
-+			while (i < length && is_ascii_identifier_char(source[i])) {
-+				i++;
-+			}
-+			const String token = p_source.substr(start, i - start);
-+			if (_gdscript_token_is_cffi(token)) {
-+				r_line = line;
-+				return true;
-+			}
-+			raw_string = (token == "r" || token == "R");
-+		} else {
-+			raw_string = false;
-+			i++;
-+		}
-+	}
-+	return false;
  }
  
--String EditorExportPlatformWeb::get_name() const {
--	return "Web";
-+struct CffiUsageHit {
-+	String path;
-+	int line = 0;
 +
-+	bool operator<(const CffiUsageHit &p_other) const { return path < p_other.path; }
-+};
-+
-+void _collect_cffi_usage_hits(const String &p_dir, Vector<CffiUsageHit> &r_hits) {
-+	Ref<DirAccess> dir = DirAccess::open(p_dir);
-+	if (dir.is_null()) {
-+		return;
-+	}
-+	dir->list_dir_begin();
-+	for (String name = dir->get_next(); !name.is_empty(); name = dir->get_next()) {
-+		// Hidden directories are editor state (.godot) and are never exported.
-+		if (name.begins_with(".")) {
-+			continue;
-+		}
-+		const String path = p_dir.path_join(name);
-+		if (dir->current_is_dir()) {
-+			_collect_cffi_usage_hits(path, r_hits);
-+			continue;
-+		}
-+		if (name.get_extension().to_lower() != "gd") {
-+			continue;
-+		}
-+		Error read_error = OK;
-+		const String source = FileAccess::get_file_as_string(path, &read_error);
-+		if (read_error != OK) {
-+			// An unreadable script is already an export error of its own; do not
-+			// invent a CFFI error for it.
-+			continue;
-+		}
-+		int line = 0;
-+		if (_gdscript_source_uses_cffi(source, line)) {
-+			CffiUsageHit hit;
-+			hit.path = path;
-+			hit.line = line;
-+			r_hits.push_back(hit);
-+		}
-+	}
-+	dir->list_dir_end();
-+}
-+
-+// The message goes into the export dialog, so the file list is bounded: it has to
-+// point at the problem, not print the whole project.
-+constexpr int CFFI_USAGE_LIST_LIMIT = 8;
-+// The editor polls has_valid_project_configuration() every frame (poll_export()), so
-+// a full project scan cannot run on every call: the result is cached for a second.
-+constexpr uint64_t CFFI_USAGE_CACHE_MSEC = 1000;
-+
-+String _build_cffi_usage_error(const Vector<CffiUsageHit> &p_hits) {
-+	String locations;
-+	for (int i = 0; i < p_hits.size() && i < CFFI_USAGE_LIST_LIMIT; i++) {
-+		if (i > 0) {
-+			locations += ", ";
-+		}
-+		locations += vformat("%s:%d", p_hits[i].path, p_hits[i].line);
-+	}
-+	if (p_hits.size() > CFFI_USAGE_LIST_LIMIT) {
-+		locations += vformat(TTR(", and %d more"), p_hits.size() - CFFI_USAGE_LIST_LIMIT);
-+	}
-+	String error;
-+	error += TTR("CFFI is not available in HTML5 exports: the web templates are built without the CFFI module, so a project whose GDScript uses CFFI cannot run in the exported game.") + "\n";
-+	error += vformat(TTR("CFFI is used in: %s"), locations) + "\n";
-+	error += TTR("Remove the CFFI usage from the project's GDScript or export for a native platform instead.");
-+	return error;
-+}
-+
-+String cffi_usage_error_cache;
-+uint64_t cffi_usage_cache_time = 0;
-+bool cffi_usage_cache_valid = false;
-+
-+} // namespace
-+
-+String EditorExportPlatformWeb::get_gdscript_cffi_usage_error(bool p_force_rescan) {
-+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
-+	if (!p_force_rescan && cffi_usage_cache_valid && now - cffi_usage_cache_time < CFFI_USAGE_CACHE_MSEC) {
-+		return cffi_usage_error_cache;
-+	}
-+	Vector<CffiUsageHit> hits;
-+	_collect_cffi_usage_hits("res://", hits);
-+	// Directory iteration order is filesystem order; sort so the message is stable
-+	// between runs (and matches what a user sees in the FileSystem dock).
-+	hits.sort();
-+	cffi_usage_error_cache = hits.is_empty() ? String() : _build_cffi_usage_error(hits);
-+	cffi_usage_cache_time = now;
-+	cffi_usage_cache_valid = true;
-+	return cffi_usage_error_cache;
- }
- 
  String EditorExportPlatformWeb::get_os_name() const {
-@@ -429,28 +666,23 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
+ 	return "Web";
+ }
+@@ -429,28 +467,23 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
  	return false;
  #else
  
@@ -1168,23 +973,7 @@ index 7b130205a65..8330a4d4e7b 100644
  	valid = dvalid || rvalid;
  	r_missing_templates = !valid;
  
-@@ -468,6 +700,15 @@ bool EditorExportPlatformWeb::has_valid_project_configuration(const Ref<EditorEx
- 
- 	// Validate the project configuration.
- 
-+	// CFFI is compiled out of the web templates, so a project that uses it cannot
-+	// work once exported. Report every offending script here so the export dialog
-+	// names them before the Export button is pressed.
-+	const String cffi_error = get_gdscript_cffi_usage_error();
-+	if (!cffi_error.is_empty()) {
-+		err += cffi_error + "\n";
-+		valid = false;
-+	}
-+
- 	if (p_preset->get("vram_texture_compression/for_mobile")) {
- 		if (!ResourceImporterTextureSettings::should_import_etc2_astc()) {
- 			if (EditorNode::is_cmdline_mode()) {
-@@ -490,11 +731,123 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
+@@ -490,11 +523,111 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
  	return list;
  }
  
@@ -1295,22 +1084,10 @@ index 7b130205a65..8330a4d4e7b 100644
 +		return ERR_UNCONFIGURED;
 +	}
 +
-+	// The web templates have no CFFI module, so their scripts would fail to load.
-+	// Export paths that bypass the export dialog (command line, scripted exports)
-+	// also bypass has_valid_project_configuration(); refuse here, before anything is
-+	// written. Force a rescan so a cached "clean" verdict cannot let a broken build
-+	// through.
-+	const String cffi_usage_error = get_gdscript_cffi_usage_error(true);
-+	if (!cffi_usage_error.is_empty()) {
-+		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), cffi_usage_error);
-+		ERR_PRINT(cffi_usage_error);
-+		return ERR_UNCONFIGURED;
-+	}
-+
  	const String custom_html = p_preset->get("html/custom_html_shell");
  	const bool export_icon = p_preset->get("html/export_icon");
  	const bool pwa = p_preset->get("progressive_web_app/enabled");
-@@ -508,15 +861,18 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -508,15 +641,18 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		return ERR_FILE_BAD_PATH;
  	}
  
@@ -1336,7 +1113,7 @@ index 7b130205a65..8330a4d4e7b 100644
  	if (!template_path.is_empty() && !FileAccess::exists(template_path)) {
  		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Template file not found: \"%s\"."), template_path));
  		return ERR_FILE_NOT_FOUND;
-@@ -525,7 +881,35 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -525,7 +661,35 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  	// Export pck and shared objects
  	Vector<SharedObject> shared_objects;
  	String pck_path = base_path + ".pck";
@@ -1372,7 +1149,7 @@ index 7b130205a65..8330a4d4e7b 100644
  	if (error != OK) {
  		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), pck_path));
  		return error;
-@@ -550,6 +934,39 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -550,6 +714,39 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		return error;
  	}
  
@@ -1412,7 +1189,7 @@ index 7b130205a65..8330a4d4e7b 100644
  	// Parse generated file sizes (pck and wasm, to help show a meaningful loading bar).
  	Dictionary file_sizes;
  	Ref<FileAccess> f = FileAccess::open(pck_path, FileAccess::READ);
-@@ -607,6 +1024,27 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -607,6 +804,27 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		}
  	}
  
@@ -1441,10 +1218,10 @@ index 7b130205a65..8330a4d4e7b 100644
  	if (pwa) {
  		err = _build_pwa(p_preset, p_path, shared_objects);
 diff --git a/platform/web/export/export_plugin.h b/platform/web/export/export_plugin.h
-index 11782c6d0be..d54f9ea47bb 100644
+index 11782c6d0be..b79d91a4034 100644
 --- a/platform/web/export/export_plugin.h
 +++ b/platform/web/export/export_plugin.h
-@@ -115,11 +115,31 @@ class EditorExportPlatformWeb : public EditorExportPlatform {
+@@ -115,11 +115,18 @@ class EditorExportPlatformWeb : public EditorExportPlatform {
  public:
  	virtual void get_preset_features(const Ref<EditorExportPreset> &p_preset, List<String> *r_features) const override;
  
@@ -1460,19 +1237,6 @@ index 11782c6d0be..d54f9ea47bb 100644
 +	// Returns a non-empty message when the project's web rendering method is not
 +	// the WebGPU Forward+ renderer this fork's web templates run.
 +	String _get_web_rendering_method_error(const EditorExportPreset *p_preset) const;
-+
-+	// The CFFI module is native-only (modules/cffi/config.py): the web templates are
-+	// built with module_cffi_enabled=no, so a project whose GDScript names a CFFI
-+	// class or the CFFI singleton exports to a build whose scripts fail to load.
-+	// Returns an empty string when no project GDScript references CFFI, otherwise an
-+	// export error message naming the offending files (and the line of the first
-+	// reference in each). The names are textual scan matches: comments and string
-+	// literals are skipped, but a feature-gated CFFI branch still counts, because
-+	// the exporter cannot prove it is never taken. The scan walks res:// itself, so
-+	// the result does not depend on the export filters.
-+	// The editor polls the has_valid_*() checks every frame, so the result is cached
-+	// briefly; pass p_force_rescan = true for an actual export.
-+	static String get_gdscript_cffi_usage_error(bool p_force_rescan = false);
 +
  	virtual Ref<Texture2D> get_logo() const override;
  
@@ -2650,6 +2414,26 @@ index 30cc1df979f..1d748a437c6 100644
  extern void godot_js_display_alert(const char *p_text);
  extern int godot_js_display_touchscreen_is_available();
  extern int godot_js_display_is_swap_ok_cancel();
+diff --git a/platform/web/javascript_bridge_singleton.cpp b/platform/web/javascript_bridge_singleton.cpp
+index 012ed2b58a9..0dd0af5fa81 100644
+--- a/platform/web/javascript_bridge_singleton.cpp
++++ b/platform/web/javascript_bridge_singleton.cpp
+@@ -278,12 +278,13 @@ void JavaScriptObjectImpl::callback(void *p_ref, int p_args_id, int p_argc) {
+ }
+ 
+ void JavaScriptObjectImpl::_callback(const JavaScriptObjectImpl *obj, Variant arg) {
+-	obj->_callable.call(arg);
++	// JavaScriptBridge callbacks are synchronous on the main thread: propagate
++	// the GDScript Callable's return value back to the JavaScript caller.
++	Variant ret = obj->_callable.call(arg);
+ 
+ 	// Set return value
+ 	godot_js_wrapper_ex exchange;
+ 	void *lock = nullptr;
+-	Variant ret;
+ 	const Variant *v = &ret;
+ 	int type = _variant2js((const void **)&v, 0, &exchange, &lock);
+ 	godot_js_wrapper_object_set_cb_ret(type, &exchange);
 diff --git a/platform/web/js/engine/config.js b/platform/web/js/engine/config.js
 index d78f1e61fc4..844fbbe0fd4 100644
 --- a/platform/web/js/engine/config.js

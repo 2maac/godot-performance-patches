@@ -68,10 +68,10 @@ index 00000000000..fdcd3920203
 +  enabled: true
 diff --git a/docs/callable-function.md b/docs/callable-function.md
 new file mode 100644
-index 00000000000..3dff8fd9f90
+index 00000000000..ccfade44790
 --- /dev/null
 +++ b/docs/callable-function.md
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,70 @@
 +---
 +title: CFFICallableFunction
 +---
@@ -133,12 +133,21 @@ index 00000000000..3dff8fd9f90
 +
 +The same caution applies to a lambda that captures local state: the captured variables live as long
 +as the `Callable` does, so the reference you keep is what keeps them valid.
++
++## Web (HTML5)
++
++On HTML5 templates `CFFI.create_function` returns a `CFFICallableFunction` whose address is a
++provider token. A JavaScript provider invokes it with
++`globalThis.__godot_cffi_web__.call(token, ...args)`; the GDScript callback's return value is passed
++back to JavaScript. Pointer arguments arrive as wasm addresses and are converted to `CFFIPointer`
++(untyped parameters, as above). `set_callable` updates the backing function without re-registering
++the token. See [Web (HTML5)](index.md#web-html5) for provider registration.
 diff --git a/docs/cffi.md b/docs/cffi.md
 new file mode 100644
-index 00000000000..f1f9526d01a
+index 00000000000..958cb30ab8f
 --- /dev/null
 +++ b/docs/cffi.md
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,171 @@
 +---
 +title: CFFI
 +---
@@ -166,6 +175,10 @@ index 00000000000..f1f9526d01a
 +if libc == null:
 +    push_error("library not found")
 +```
++
++On HTML5 templates there is no dynamic loader: `name_or_path` must match a provider registered with
++`globalThis.__godot_cffi_web__.registerLibrary(name, library)` (or be a global object). Register the
++provider after engine startup, before calling `CFFI.open`.
 +
 +See [CFFILibraryHandle](library-handle.md) for what you do with it.
 +
@@ -231,6 +244,9 @@ index 00000000000..f1f9526d01a
 +var address: int = getter.invokev([])
 +var callback := CFFI.get_function_at(address, "void", ["int"])
 +```
++
++On web, pass an existing provider-backed `CFFIFunction` (its provider token is preserved); arbitrary
++raw wasm code addresses are not supported.
 +
 +## get_scope
 +
@@ -550,10 +566,10 @@ index 00000000000..435e83a01e5
 +signature accurately instead of using `"pointer"` everywhere.
 diff --git a/docs/index.md b/docs/index.md
 new file mode 100644
-index 00000000000..2f0d212708c
+index 00000000000..c556a8512d8
 --- /dev/null
 +++ b/docs/index.md
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,69 @@
 +---
 +title: CFFI
 +---
@@ -580,6 +596,29 @@ index 00000000000..2f0d212708c
 +print(strlen.invokev([text]))   # 5
 +```
 +
++## Web (HTML5)
++
++The same CFFI classes and singleton are compiled into HTML5 templates. Browsers cannot load native
++shared libraries, so native calls go through JavaScript providers. Register a provider after the
++engine starts (for example from a GDScript `_ready()` using `JavaScriptBridge.eval`, or from a
++script loaded by the page):
++
++```js
++globalThis.__godot_cffi_web__.registerLibrary("libSystem.B.dylib", {
++    strlen: function(pointer) {
++        return globalThis.__godot_cffi_web__.memory.readCString(pointer).length;
++    }
++});
++```
++
++`CFFI.open("libSystem.B.dylib")` then resolves the provider, and `get_function`/`invokev` call the
++JavaScript function with scalar numbers, wasm pointer addresses, or struct addresses. Provider
++functions may use `globalThis.__godot_cffi_web__.memory.read*`/`write*` to access wasm memory, and
++may expose `globals` or `getGlobalAddress(name)` for `get_global`. Callbacks created with
++`CFFI.create_function` are invoked from JavaScript with
++`globalThis.__godot_cffi_web__.call(token, ...args)`. See
++[CFFICallableFunction](callable-function.md#web-html5) for the callback details.
++
 +## Pages
 +
 +| page | covers |
@@ -602,10 +641,10 @@ index 00000000000..2f0d212708c
 +is a runtime error rather than a silent truncation.
 diff --git a/docs/library-handle.md b/docs/library-handle.md
 new file mode 100644
-index 00000000000..a8943469ece
+index 00000000000..03b8768de09
 --- /dev/null
 +++ b/docs/library-handle.md
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,53 @@
 +---
 +title: CFFILibraryHandle
 +---
@@ -618,6 +657,9 @@ index 00000000000..a8943469ece
 +var libm := CFFI.open("libm.so.6")
 +var pow: CFFIFunction = libm.get_function("pow", "double", ["double", "double"])
 +```
++
++On HTML5 templates the handle wraps a JavaScript provider object, not an OS shared library. See
++[Web (HTML5)](index.md#web-html5) for the provider protocol.
 +
 +## get_function
 +
@@ -5991,10 +6033,10 @@ index 00000000000..6f165f7b40f
 +echo "[export] serve it with: cd \"$OUT_DIR\" && python3 -m http.server 8125 --bind 127.0.0.1"
 diff --git a/tools/grit_build.py b/tools/grit_build.py
 new file mode 100755
-index 00000000000..0282c5118d1
+index 00000000000..201fdf44baf
 --- /dev/null
 +++ b/tools/grit_build.py
-@@ -0,0 +1,1162 @@
+@@ -0,0 +1,1160 @@
 +#!/usr/bin/env python3
 +"""The one build script for Unofficial build: editor, native export and HTML5 export.
 +
@@ -6640,8 +6682,6 @@ index 00000000000..0282c5118d1
 +        # libffi path are all meaningless for wasm, and passing them in makes the
 +        # build configure drivers that do not exist on this platform.
 +        extra = [arg for arg in extra if not arg.startswith(("vulkan", "use_mingw", "cffi_libffi_path", "accesskit", "d3d12", "winrt", "angle"))]
-+        # HTML5 Fast never includes CFFI: libffi has no wasm target here.
-+        extra.append("module_cffi_enabled=no")
 +        # Godot's web template defaults to threads=yes, which needs
 +        # SharedArrayBuffer and therefore cross-origin isolation (COOP/COEP
 +        # headers). A Fast export has to run from any static host by default, so

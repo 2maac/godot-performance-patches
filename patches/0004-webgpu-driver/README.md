@@ -518,7 +518,7 @@ cd /tmp/godot48-clean && STAGE_EDITOR=0 ./tools/build-editor.sh
 
 # 3. Build an HTML5 Fast template: export an HTML5 Fast project; grit_build.py compiles
 #    platform=web target=template_release webgpu=yes opengl3=no optimize=speed \
-#    module_cffi_enabled=no forward_mobile_renderer=no
+#    forward_mobile_renderer=no
 ```
 
 To change this layer: edit the applied tree → run repo `tools/make-patches.sh /tmp/godot48-clean`

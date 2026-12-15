@@ -351,7 +351,7 @@ Totals: 825 (tint) + 389 (spirv-tools) + 3 (maba) + 3 (fsr2) + 1 (README) = **1,
    tree for this layer's paths (`git status`/`git diff` clean there). Do not bump the upstream pin
    as part of a re-vendor.
 8. **Rebuild both artefacts:** the web template (`platform=web target=template_release webgpu=yes
-   opengl3=no optimize=speed module_cffi_enabled=no forward_mobile_renderer=no`) so the target Tint
+   opengl3=no optimize=speed forward_mobile_renderer=no`) so the target Tint
    + host `tint_convert_cli` + `wgsl_precompiled.gen.h` regenerate, and the editor (macOS flags in
    the root `README.md`) so the editor still builds **without** Tint/SPIRV-Tools. Then run the
    verification below.
@@ -379,7 +379,7 @@ nm bin/godot.macos.editor.arm64 | grep -cE '_ZN4tint|_ZN8spvtools'      # -> 0
 
 # 3. HTML5 template: Tint + SPIRV-Tools are compiled in.
 scons platform=web target=template_release webgpu=yes opengl3=no optimize=speed \
-  module_cffi_enabled=no forward_mobile_renderer=no
+  forward_mobile_renderer=no
 strings bin/godot.web.template_release.wasm32.nothreads.wasm | grep -m1 'tint::'
 strings bin/godot.web.template_release.wasm32.nothreads.wasm | grep -m1 'spvtools::'
 find bin/obj/thirdparty -name '*.o' | grep -c 'tint\|spirv-tools'         # per-TU objects exist

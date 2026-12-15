@@ -1,9 +1,9 @@
 diff --git a/modules/cffi/SCsub b/modules/cffi/SCsub
 new file mode 100644
-index 00000000000..8551aba09cd
+index 00000000000..dff9fcc6992
 --- /dev/null
 +++ b/modules/cffi/SCsub
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,74 @@
 +#!/usr/bin/env python
 +from misc.utility.scons_hints import *
 +
@@ -18,7 +18,13 @@ index 00000000000..8551aba09cd
 +env_cffi = env_modules.Clone()
 +env_cffi.add_source_files(env.modules_sources, "*.cpp")
 +
-+if env["platform"] == "windows":
++if env["platform"] == "web":
++    # The web build compiles the real CFFI classes against the small
++    # libffi-compatible type/layout layer in web/ffi.h. There is no system
++    # libffi (or native dynamic loader) in the browser.
++    env_cffi.Prepend(CPPPATH=["#modules/cffi/web"])
++    env_cffi.add_source_files(env.modules_sources, "web/*.cpp")
++elif env["platform"] == "windows":
 +    # No libffi in the Windows SDK/MSVC runtime: it has to come from somewhere.
 +    prefix = env.get("cffi_libffi_path", "")
 +    if not prefix:
@@ -668,14 +674,18 @@ index 00000000000..7ce51bf7106
 \ No newline at end of file
 diff --git a/modules/cffi/cffi_callable_function.cpp b/modules/cffi/cffi_callable_function.cpp
 new file mode 100644
-index 00000000000..9375a011d08
+index 00000000000..ace6135a1e3
 --- /dev/null
 +++ b/modules/cffi/cffi_callable_function.cpp
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,74 @@
 +#include "cffi_compat.hpp"
 +
 +#include "cffi_callable_function.hpp"
 +#include "cffi_type.hpp"
++
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
 +
 +namespace cffi {
 +
@@ -689,6 +699,17 @@ index 00000000000..9375a011d08
 +	ERR_FAIL_COND(status != FFI_OK);
 +}
 +
++#ifdef WEB_ENABLED
++CFFICallableFunction::CFFICallableFunction(const Callable& p_callable, const Ref<CFFIType>& p_return_type, const CFFITypeTuple& p_argument_types, void *p_provider_token, const Ref<CFFIWebCallableState> &p_web_state, const Variant &p_web_callback)
++	: CFFIFunction(Variant(p_callable).stringify(), p_provider_token, p_return_type, p_argument_types)
++	, callable(p_callable)
++	, closure(nullptr)
++	, web_state(p_web_state)
++	, web_callback(p_web_callback)
++{
++}
++#endif
++
 +CFFICallableFunction::~CFFICallableFunction() {
 +	if (closure) {
 +		ffi_closure_free(closure);
@@ -701,6 +722,11 @@ index 00000000000..9375a011d08
 +
 +void CFFICallableFunction::set_callable(const Callable& value) {
 +	callable = value;
++#ifdef WEB_ENABLED
++	if (web_state.is_valid()) {
++		web_state->callable = value;
++	}
++#endif
 +}
 +
 +void CFFICallableFunction::_bind_methods() {
@@ -728,14 +754,18 @@ index 00000000000..9375a011d08
 +}
 diff --git a/modules/cffi/cffi_callable_function.hpp b/modules/cffi/cffi_callable_function.hpp
 new file mode 100644
-index 00000000000..dbdd166105e
+index 00000000000..8972619015d
 --- /dev/null
 +++ b/modules/cffi/cffi_callable_function.hpp
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,66 @@
 +#ifndef __CFFI_CALLABLE_FUNCTION_HPP__
 +#define __CFFI_CALLABLE_FUNCTION_HPP__
 +
 +#include "cffi_function.hpp"
++
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
 +
 +namespace cffi {
 +
@@ -762,6 +792,9 @@ index 00000000000..dbdd166105e
 +	 * @param abi  FFI ABI. When in doubt, use the default value `FFI_DEFAULT_ABI`.
 +	 */
 +	CFFICallableFunction(const Callable& callable, const Ref<CFFIType>& return_type, const CFFITypeTuple& argument_types);
++#ifdef WEB_ENABLED
++	CFFICallableFunction(const Callable& callable, const Ref<CFFIType>& return_type, const CFFITypeTuple& argument_types, void *provider_token, const Ref<CFFIWebCallableState> &p_web_state, const Variant &p_web_callback);
++#endif
 +
 +	~CFFICallableFunction() override;
 +
@@ -780,6 +813,10 @@ index 00000000000..dbdd166105e
 +private:
 +	Callable callable;
 +	ffi_closure *closure;
++#ifdef WEB_ENABLED
++	Ref<CFFIWebCallableState> web_state;
++	Variant web_callback;
++#endif
 +
 +	static void closure_handler(ffi_cif *cif, void *ret, void **args, void *userdata);
 +};
@@ -787,7 +824,6 @@ index 00000000000..dbdd166105e
 +}
 +
 +#endif  // __CFFI_CALLABLE_FUNCTION_HPP__
-\ No newline at end of file
 diff --git a/modules/cffi/cffi_compat.hpp b/modules/cffi/cffi_compat.hpp
 new file mode 100644
 index 00000000000..32ded6347ab
@@ -824,10 +860,10 @@ index 00000000000..32ded6347ab
 +}
 diff --git a/modules/cffi/cffi_function.cpp b/modules/cffi/cffi_function.cpp
 new file mode 100644
-index 00000000000..967eb30ac24
+index 00000000000..8263d81e8af
 --- /dev/null
 +++ b/modules/cffi/cffi_function.cpp
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,129 @@
 +#include "cffi_compat.hpp"
 +
 +#include "cffi_array_type.hpp"
@@ -835,6 +871,10 @@ index 00000000000..967eb30ac24
 +#include "cffi_pointer_type.hpp"
 +#include "cffi_type.hpp"
 +#include "cffi_value_tuple.hpp"
++
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
 +
 +namespace cffi {
 +
@@ -883,6 +923,12 @@ index 00000000000..967eb30ac24
 +		return_data = heap_return.ptrw();
 +	}
 +	ffi_call(&ffi_handle, (void(*)()) address, (void *) return_data, (void **) argument_data.get_value_addresses());
++#ifdef WEB_ENABLED
++	String web_error;
++	if (web::take_error(web_error)) {
++		ERR_FAIL_V_MSG(Variant(), web_error);
++	}
++#endif
 +	Variant return_value;
 +	bool return_type_valid = return_type->data_to_variant(return_data, return_value);
 +	ERR_FAIL_COND_V_MSG(!return_type_valid, Variant(), "Return type is not supported");
@@ -947,7 +993,6 @@ index 00000000000..967eb30ac24
 +}
 +
 +}
-\ No newline at end of file
 diff --git a/modules/cffi/cffi_function.hpp b/modules/cffi/cffi_function.hpp
 new file mode 100644
 index 00000000000..4b893f5d333
@@ -1039,16 +1084,20 @@ index 00000000000..4b893f5d333
 +#endif  // __CFFI_FUNCTION_HPP__
 diff --git a/modules/cffi/cffi_library_handle.cpp b/modules/cffi/cffi_library_handle.cpp
 new file mode 100644
-index 00000000000..4ed96a1a7a8
+index 00000000000..f27f5cdd8d8
 --- /dev/null
 +++ b/modules/cffi/cffi_library_handle.cpp
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,183 @@
 +#include "cffi_compat.hpp"
 +
 +#include "cffi_library_handle.hpp"
 +#include "cffi_function.hpp"
 +#include "cffi_pointer.hpp"
 +#include "cffi_type.hpp"
++
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
 +
 +#include "core/os/os.h"
 +
@@ -1067,10 +1116,11 @@ index 00000000000..4ed96a1a7a8
 +#ifdef _WIN32
 +	#include <windows.h>
 +	#include <system_error>
-+#else
++#elif !defined(WEB_ENABLED)
 +	#include <dlfcn.h>
 +#endif
 +
++#ifndef WEB_ENABLED
 +static void *os_open_library(const char *path) {
 +#ifdef _WIN32
 +	return LoadLibrary(path);
@@ -1103,19 +1153,36 @@ index 00000000000..4ed96a1a7a8
 +	return dlsym(handle, symbol);
 +#endif
 +}
++#endif
 +
 +namespace cffi {
 +
 +CFFILibraryHandle::CFFILibraryHandle() {}
 +CFFILibraryHandle::CFFILibraryHandle(void *library_handle) : library_handle(library_handle) {}
++#ifdef WEB_ENABLED
++CFFILibraryHandle::CFFILibraryHandle(const String &p_web_library_name)
++	: library_handle(nullptr), web_library_name(p_web_library_name), web_provider(true) {}
++#endif
 +
 +CFFILibraryHandle::~CFFILibraryHandle() {
++#ifndef WEB_ENABLED
 +	if (library_handle) {
 +		os_close_library(library_handle);
 +	}
++#endif
 +}
 +
 +Ref<CFFILibraryHandle> CFFILibraryHandle::open(const String& name) {
++#ifdef WEB_ENABLED
++	String web_error;
++	if (!web::has_library(name)) {
++		if (web::take_error(web_error)) {
++			ERR_FAIL_V_MSG(nullptr, web_error);
++		}
++		ERR_FAIL_V_MSG(nullptr, vformat("CFFI web library \"%s\" is not registered. Register a JavaScript provider with globalThis.__godot_cffi_web__.registerLibrary(name, library).", name));
++	}
++	return memnew(CFFILibraryHandle(name));
++#else
 +	// Plain filesystem paths only. `res://` lives inside the pack, which dlopen
 +	// cannot read, so callers resolve real paths themselves.
 +	String path = name;
@@ -1125,9 +1192,30 @@ index 00000000000..4ed96a1a7a8
 +	void *library_handle = os_open_library(path.is_empty() ? nullptr : path.utf8().get_data());
 +	ERR_FAIL_COND_V_MSG(library_handle == nullptr, nullptr, os_get_last_error());
 +	return memnew(CFFILibraryHandle(library_handle));
++#endif
 +}
 +
 +Ref<CFFIFunction> CFFILibraryHandle::get_function(const String& name, const Variant& return_type_var, const Array& argument_types_arr, bool is_variadic) const {
++#ifdef WEB_ENABLED
++	if (!web_provider) {
++		ERR_FAIL_V_MSG(nullptr, "CFFI web function lookup on an invalid library handle");
++	}
++	String web_error;
++	int token = web::acquire_function(web_library_name, name);
++	if (token == 0) {
++		if (web::take_error(web_error)) {
++			ERR_FAIL_V_MSG(nullptr, web_error);
++		}
++		ERR_FAIL_V_MSG(nullptr, vformat("CFFI web library \"%s\" has no function \"%s\" in its provider.", web_library_name, name));
++	}
++
++	Ref<CFFIType> return_type = CFFIType::from_variant(return_type_var, this);
++	ERR_FAIL_COND_V_MSG(return_type == nullptr, nullptr, String("Could not find return type: %s") % return_type_var.stringify());
++
++	CFFITypeTuple argument_types = CFFITypeTuple::from_array(argument_types_arr, this);
++	ERR_FAIL_COND_V_MSG(argument_types.size() != argument_types_arr.size(), nullptr, "Invalid argument types");
++	return memnew(CFFIFunction(name, (void *)(uintptr_t)token, return_type, argument_types, is_variadic));
++#else
 +	void *address = os_get_symbol(library_handle, name.ascii().get_data());
 +	ERR_FAIL_COND_V_MSG(address == nullptr, nullptr, os_get_last_error());
 +
@@ -1137,9 +1225,27 @@ index 00000000000..4ed96a1a7a8
 +	CFFITypeTuple argument_types = CFFITypeTuple::from_array(argument_types_arr, this);
 +	ERR_FAIL_COND_V_MSG(argument_types.size() != argument_types_arr.size(), nullptr, "Invalid argument types");
 +	return memnew(CFFIFunction(name, address, return_type, argument_types, is_variadic));
++#endif
 +}
 +
 +Ref<CFFIPointer> CFFILibraryHandle::get_global(const String& name, const Variant& type_var) {
++#ifdef WEB_ENABLED
++	if (!web_provider) {
++		ERR_FAIL_V_MSG(nullptr, "CFFI web global lookup on an invalid library handle");
++	}
++	String web_error;
++	int address = web::acquire_global(web_library_name, name);
++	if (address == 0) {
++		if (web::take_error(web_error)) {
++			ERR_FAIL_V_MSG(nullptr, web_error);
++		}
++		ERR_FAIL_V_MSG(nullptr, vformat("CFFI web library \"%s\" has no global \"%s\" in its provider. Expose it as library.globals[\"%s\"] or library.getGlobalAddress(\"%s\").", web_library_name, name, name, name));
++	}
++
++	auto type = CFFIType::from_variant(type_var, this);
++	ERR_FAIL_COND_V_MSG(type == nullptr, nullptr, String("Could not find type: %s") % type_var.stringify());
++	return memnew(CFFIPointer(type, (uint8_t *)(uintptr_t)address));
++#else
 +	void *address = os_get_symbol(library_handle, name.ascii().get_data());
 +	ERR_FAIL_COND_V_MSG(address == nullptr, nullptr, os_get_last_error());
 +
@@ -1147,6 +1253,7 @@ index 00000000000..4ed96a1a7a8
 +	ERR_FAIL_COND_V_MSG(type == nullptr, nullptr, String("Could not find type: %s") % type_var.stringify());
 +
 +	return memnew(CFFIPointer(type, (uint8_t *) address));
++#endif
 +}
 +
 +void CFFILibraryHandle::_bind_methods() {
@@ -1155,17 +1262,21 @@ index 00000000000..4ed96a1a7a8
 +}
 +
 +String CFFILibraryHandle::_to_string() {
++#ifdef WEB_ENABLED
++	if (web_provider) {
++		return String("[%s:%s]") % make_array(get_class(), web_library_name);
++	}
++#endif
 +	return String("[%s:0x%x]") % make_array(get_class(), (uint64_t) library_handle);
 +}
 +
 +}
-\ No newline at end of file
 diff --git a/modules/cffi/cffi_library_handle.hpp b/modules/cffi/cffi_library_handle.hpp
 new file mode 100644
-index 00000000000..4f037cb979c
+index 00000000000..18afb3d8090
 --- /dev/null
 +++ b/modules/cffi/cffi_library_handle.hpp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,71 @@
 +#ifndef __CFFI_LIBRARY_HPP__
 +#define __CFFI_LIBRARY_HPP__
 +
@@ -1227,12 +1338,16 @@ index 00000000000..4f037cb979c
 +
 +private:
 +	CFFILibraryHandle(void *library_handle);
++#ifdef WEB_ENABLED
++	CFFILibraryHandle(const String &p_web_library_name);
++	String web_library_name;
++	bool web_provider = false;
++#endif
 +};
 +
 +}
 +
 +#endif  // __CFFI_LIBRARY_HPP__
-\ No newline at end of file
 diff --git a/modules/cffi/cffi_owned_array.cpp b/modules/cffi/cffi_owned_array.cpp
 new file mode 100644
 index 00000000000..8458cf30dd2
@@ -2273,10 +2388,10 @@ index 00000000000..59c77df8d7c
 \ No newline at end of file
 diff --git a/modules/cffi/cffi_scope.cpp b/modules/cffi/cffi_scope.cpp
 new file mode 100644
-index 00000000000..974016a83d9
+index 00000000000..82111c8df94
 --- /dev/null
 +++ b/modules/cffi/cffi_scope.cpp
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,205 @@
 +#include "cffi_compat.hpp"
 +
 +#include <cstddef>
@@ -2290,6 +2405,10 @@ index 00000000000..974016a83d9
 +
 +#include <cstddef>
 +#include "cffi_type_parser.hpp"
++
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
 +
 +namespace cffi {
 +
@@ -2387,7 +2506,14 @@ index 00000000000..974016a83d9
 +	CFFITypeTuple argument_types = CFFITypeTuple::from_array(argument_types_arr, this);
 +	ERR_FAIL_COND_V_MSG(argument_types.size() != argument_types_arr.size(), nullptr, "Invalid argument types");
 +
++#ifdef WEB_ENABLED
++	String error;
++	Ref<CFFICallableFunction> function = web::create_callable_function(callable, return_type, argument_types, error);
++	ERR_FAIL_COND_V_MSG(function.is_null(), nullptr, error);
++	return function;
++#else
 +	return memnew(CFFICallableFunction(callable, return_type, argument_types));
++#endif
 +}
 +
 +bool CFFIScope::_get(const StringName& property_name, Variant& r_value) const {
@@ -4319,14 +4445,17 @@ index 00000000000..922882bee2c
 \ No newline at end of file
 diff --git a/modules/cffi/config.py b/modules/cffi/config.py
 new file mode 100644
-index 00000000000..5448d99696a
+index 00000000000..68af854fe03
 --- /dev/null
 +++ b/modules/cffi/config.py
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,24 @@
 +def can_build(env, platform):
 +    # macOS and Linux ship libffi with the system/OS SDK. Windows has none, so a
 +    # libffi prefix must be supplied through cffi_libffi_path (vcpkg works).
-+    return platform in ("macos", "linuxbsd", "windows")
++    # Web builds the real CFFI classes against the wasm FFI/type layer in
++    # web/: the API is identical, memory operations use wasm linear memory, and
++    # native library calls go through the web provider bridge.
++    return platform in ("macos", "linuxbsd", "windows", "web")
 +
 +
 +def configure(env):
@@ -5345,10 +5474,10 @@ index 00000000000..ca1e36b0e06
 +</class>
 diff --git a/modules/cffi/register_types.cpp b/modules/cffi/register_types.cpp
 new file mode 100644
-index 00000000000..a862b179462
+index 00000000000..d8bbd910732
 --- /dev/null
 +++ b/modules/cffi/register_types.cpp
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,58 @@
 +#include "cffi_compat.hpp"
 +
 +#include "register_types.h"
@@ -5371,6 +5500,10 @@ index 00000000000..a862b179462
 +#include "cffi_type.hpp"
 +#include "stream_peer_cffi_pointer.hpp"
 +
++#ifdef WEB_ENABLED
++#include "web/cffi_web.h"
++#endif
++
 +using namespace cffi;
 +
 +void initialize_cffi_module(ModuleInitializationLevel p_level) {
@@ -5392,6 +5525,9 @@ index 00000000000..a862b179462
 +	GDREGISTER_ABSTRACT_CLASS(CFFI);
 +	GDREGISTER_CLASS(StreamPeerCFFIPointer);
 +	CFFI::get_or_create_singleton();
++#ifdef WEB_ENABLED
++	web::install();
++#endif
 +}
 +
 +void uninitialize_cffi_module(ModuleInitializationLevel p_level) {
@@ -5581,3 +5717,1056 @@ index 00000000000..59d7d6713ef
 +
 +#endif  // __CFFI_POINTER_STREAM_PEER_HPP__
 \ No newline at end of file
+diff --git a/modules/cffi/web/cffi_web.cpp b/modules/cffi/web/cffi_web.cpp
+new file mode 100644
+index 00000000000..91bd6d96cbf
+--- /dev/null
++++ b/modules/cffi/web/cffi_web.cpp
+@@ -0,0 +1,772 @@
++#include "cffi_web.h"
++
++#ifdef WEB_ENABLED
++
++#include "core/config/engine.h"
++#include "core/object/object.h"
++#include "core/variant/callable.h"
++
++#include "../cffi_callable_function.hpp"
++#include "../cffi_pointer.hpp"
++#include "../cffi_pointer_type.hpp"
++
++#include <emscripten.h>
++#include <string.h>
++
++#include <vector>
++
++namespace cffi {
++namespace web {
++
++EM_JS(void, cffi_web_install_js, (), {
++	if (typeof globalThis === "undefined" || globalThis.__godot_cffi_web__) {
++		return;
++	}
++	const libraries = new Map();
++	const functions = new Map();
++	const function_ids = new Map();
++	let next_id = 1;
++
++	function get_library(name) {
++		if (libraries.has(name)) {
++			return libraries.get(name);
++		}
++		return globalThis[name];
++	}
++
++	globalThis.__godot_cffi_web__ = {
++		"registerLibrary": function (name, library) {
++			libraries.set(name, library);
++		},
++		"hasLibrary": function (name) {
++			const library = get_library(name);
++			return library !== undefined && library !== null;
++		},
++		"acquireFunction": function (library_name, function_name) {
++			const key = library_name + "\u0000" + function_name;
++			if (function_ids.has(key)) {
++				return function_ids.get(key);
++			}
++			const library = get_library(library_name);
++			const fn = library !== undefined && library !== null ? library[function_name] : undefined;
++			if (typeof fn !== "function") {
++				return 0;
++			}
++			const id = next_id++;
++			functions.set(id, fn.bind(library));
++			function_ids.set(key, id);
++			return id;
++		},
++		"getGlobalAddress": function (library_name, global_name) {
++			const library = get_library(library_name);
++			if (library === undefined || library === null) {
++				return 0;
++			}
++			if (typeof library.getGlobalAddress === "function") {
++				const address = library.getGlobalAddress(global_name);
++				return typeof address === "number" ? address : 0;
++			}
++			if (library.globals && Object.prototype.hasOwnProperty.call(library.globals, global_name)) {
++				const value = library.globals[global_name];
++				if (typeof value === "number") {
++					return value;
++				}
++				if (value && typeof value.address === "number") {
++					return value.address;
++				}
++			}
++			return 0;
++		},
++		"registerFunction": function (fn) {
++			if (typeof fn !== "function") {
++				return 0;
++			}
++			const id = next_id++;
++			functions.set(id, fn);
++			return id;
++		},
++		"call": function (id, ...args) {
++			try {
++				const fn = functions.get(id);
++				if (!fn) {
++					throw new Error("no web provider for CFFI function id " + id);
++				}
++				return fn(...args);
++			} catch (e) {
++				this.lastError = String(e && e.message ? e.message : e);
++				return undefined;
++			}
++		},
++		"takeError": function () {
++			const error = this.lastError || "";
++			this.lastError = "";
++			return error;
++		},
++		"memory": {
++			"readInt8": function (address) {
++				return HEAP8[address];
++			},
++			"readUint8": function (address) {
++				return HEAPU8[address];
++			},
++			"readInt16": function (address) {
++				return HEAP16[address >> 1];
++			},
++			"readUint16": function (address) {
++				return HEAPU16[address >> 1];
++			},
++			"readInt32": function (address) {
++				return HEAP32[address >> 2];
++			},
++			"readUint32": function (address) {
++				return HEAPU32[address >> 2];
++			},
++			"readFloat32": function (address) {
++				return HEAPF32[address >> 2];
++			},
++			"readFloat64": function (address) {
++				return HEAPF64[address >> 3];
++			},
++			"readCString": function (address) {
++				return UTF8ToString(address);
++			},
++			"readBytes": function (address, length) {
++				return HEAPU8.slice(address, address + length);
++			},
++			"writeInt8": function (address, value) {
++				HEAP8[address] = value;
++			},
++			"writeUint8": function (address, value) {
++				HEAPU8[address] = value;
++			},
++			"writeInt16": function (address, value) {
++				HEAP16[address >> 1] = value;
++			},
++			"writeUint16": function (address, value) {
++				HEAPU16[address >> 1] = value;
++			},
++			"writeInt32": function (address, value) {
++				HEAP32[address >> 2] = value;
++			},
++			"writeUint32": function (address, value) {
++				HEAPU32[address >> 2] = value;
++			},
++			"writeFloat32": function (address, value) {
++				HEAPF32[address >> 2] = value;
++			},
++			"writeFloat64": function (address, value) {
++				HEAPF64[address >> 3] = value;
++			},
++			"writeBytes": function (address, bytes) {
++				HEAPU8.set(bytes, address);
++			}
++		}
++	};
++});
++
++static thread_local String web_error;
++
++static void set_error(const String &p_error) {
++	web_error = p_error;
++}
++
++bool take_error(String &r_error) {
++	if (web_error.is_empty()) {
++		return false;
++	}
++	r_error = web_error;
++	web_error = String();
++	return true;
++}
++
++static Object *get_js_bridge() {
++	Engine *engine = Engine::get_singleton();
++	if (engine == nullptr || !engine->has_singleton("JavaScriptBridge")) {
++		return nullptr;
++	}
++	return engine->get_singleton_object("JavaScriptBridge");
++}
++
++static bool get_helper(Variant &r_helper) {
++	Object *bridge = get_js_bridge();
++	if (bridge == nullptr) {
++		return false;
++	}
++	Variant helper = bridge->call("get_interface", "__godot_cffi_web__");
++	if (helper.get_type() != Variant::OBJECT || helper.get_validated_object() == nullptr) {
++		return false;
++	}
++	r_helper = helper;
++	return true;
++}
++
++static bool call_helper(const char *p_method, const Variant **p_args, int p_argc, Variant &r_result, String &r_error) {
++	Variant helper;
++	if (!get_helper(helper)) {
++		r_error = "CFFI web provider bridge is not available (JavaScriptBridge.get_interface(\"__godot_cffi_web__\") returned null).";
++		return false;
++	}
++	Object *helper_object = helper.get_validated_object();
++	Callable::CallError call_error;
++	r_result = helper_object->callp(StringName(p_method), p_args, p_argc, call_error);
++	if (call_error.error != Callable::CallError::CALL_OK) {
++		r_error = vformat("CFFI web provider bridge call \"%s\" failed (call error %d).", p_method, (int)call_error.error);
++		return false;
++	}
++	return true;
++}
++
++void install() {
++	cffi_web_install_js();
++}
++
++bool has_library(const String &p_name) {
++	install();
++	Variant name = p_name;
++	const Variant *args[] = { &name };
++	Variant result;
++	String error;
++	if (!call_helper("hasLibrary", args, 1, result, error)) {
++		set_error(error);
++		return false;
++	}
++	return result.operator bool();
++}
++
++int acquire_function(const String &p_library, const String &p_function) {
++	install();
++	Variant library = p_library;
++	Variant function = p_function;
++	const Variant *args[] = { &library, &function };
++	Variant result;
++	String error;
++	if (!call_helper("acquireFunction", args, 2, result, error)) {
++		set_error(error);
++		return 0;
++	}
++	return (int)result;
++}
++
++int acquire_global(const String &p_library, const String &p_name) {
++	install();
++	Variant library = p_library;
++	Variant name = p_name;
++	const Variant *args[] = { &library, &name };
++	Variant result;
++	String error;
++	if (!call_helper("getGlobalAddress", args, 2, result, error)) {
++		set_error(error);
++		return 0;
++	}
++	return (int)result;
++}
++
++template <typename T>
++static T read_value(const uint8_t *p_data) {
++	T value;
++	memcpy(&value, p_data, sizeof(T));
++	return value;
++}
++
++template <typename T>
++static void write_value(uint8_t *p_data, T p_value) {
++	memcpy(p_data, &p_value, sizeof(T));
++}
++
++static bool ffi_to_js_value(const ffi_type *p_type, const void *p_data, Variant &r_value, String &r_error) {
++	const uint8_t *data = (const uint8_t *)p_data;
++	switch (p_type->type) {
++		case FFI_TYPE_VOID:
++			r_error = "void cannot be passed as a web provider argument";
++			return false;
++		case FFI_TYPE_INT:
++			r_value = (int64_t)read_value<int32_t>(data);
++			return true;
++		case FFI_TYPE_UINT8:
++			r_value = (int64_t)read_value<uint8_t>(data);
++			return true;
++		case FFI_TYPE_SINT8:
++			r_value = (int64_t)read_value<int8_t>(data);
++			return true;
++		case FFI_TYPE_UINT16:
++			r_value = (int64_t)read_value<uint16_t>(data);
++			return true;
++		case FFI_TYPE_SINT16:
++			r_value = (int64_t)read_value<int16_t>(data);
++			return true;
++		case FFI_TYPE_UINT32:
++			r_value = (int64_t)read_value<uint32_t>(data);
++			return true;
++		case FFI_TYPE_SINT32:
++			r_value = (int64_t)read_value<int32_t>(data);
++			return true;
++		case FFI_TYPE_UINT64:
++			r_value = (int64_t)read_value<uint64_t>(data);
++			return true;
++		case FFI_TYPE_SINT64:
++			r_value = read_value<int64_t>(data);
++			return true;
++		case FFI_TYPE_FLOAT:
++			r_value = (double)read_value<float>(data);
++			return true;
++		case FFI_TYPE_DOUBLE:
++			r_value = read_value<double>(data);
++			return true;
++		case FFI_TYPE_LONGDOUBLE:
++			r_value = (double)read_value<long double>(data);
++			return true;
++		case FFI_TYPE_POINTER:
++			r_value = (int64_t)(uintptr_t)read_value<void *>(data);
++			return true;
++		case FFI_TYPE_STRUCT:
++			// A struct passed by value is exposed to JS as the address of its
++			// bytes in wasm linear memory; use CFFIWeb.memory helpers to read it.
++			r_value = (int64_t)(uintptr_t)data;
++			return true;
++		case FFI_TYPE_COMPLEX:
++			r_error = "complex values are not supported by the CFFI web provider bridge";
++			return false;
++		default:
++			r_error = vformat("unsupported CFFI web argument type %d", (int)p_type->type);
++			return false;
++	}
++}
++
++static bool numeric_from_variant(const Variant &p_value, double &r_value, String &r_error) {
++	switch (p_value.get_type()) {
++		case Variant::BOOL:
++			r_value = (bool)p_value ? 1.0 : 0.0;
++			return true;
++		case Variant::INT:
++			r_value = (double)(int64_t)p_value;
++			return true;
++		case Variant::FLOAT:
++			r_value = (double)p_value;
++			return true;
++		default:
++			r_error = vformat("CFFI web provider returned a non-numeric value of type %s", Variant::get_type_name(p_value.get_type()));
++			return false;
++	}
++}
++
++static bool js_to_ffi_value(const Variant &p_value, const ffi_type *p_type, void *p_data, String &r_error) {
++	uint8_t *data = (uint8_t *)p_data;
++	switch (p_type->type) {
++		case FFI_TYPE_VOID:
++			return true;
++		case FFI_TYPE_INT: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<int32_t>(data, (int32_t)value);
++			return true;
++		}
++		case FFI_TYPE_UINT8: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<uint8_t>(data, (uint8_t)value);
++			return true;
++		}
++		case FFI_TYPE_SINT8: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<int8_t>(data, (int8_t)value);
++			return true;
++		}
++		case FFI_TYPE_UINT16: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<uint16_t>(data, (uint16_t)value);
++			return true;
++		}
++		case FFI_TYPE_SINT16: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<int16_t>(data, (int16_t)value);
++			return true;
++		}
++		case FFI_TYPE_UINT32: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<uint32_t>(data, (uint32_t)value);
++			return true;
++		}
++		case FFI_TYPE_SINT32: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<int32_t>(data, (int32_t)value);
++			return true;
++		}
++		case FFI_TYPE_UINT64: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<uint64_t>(data, (uint64_t)value);
++			return true;
++		}
++		case FFI_TYPE_SINT64: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<int64_t>(data, (int64_t)value);
++			return true;
++		}
++		case FFI_TYPE_FLOAT: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<float>(data, (float)value);
++			return true;
++		}
++		case FFI_TYPE_DOUBLE: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<double>(data, value);
++			return true;
++		}
++		case FFI_TYPE_LONGDOUBLE: {
++			double value = 0.0;
++			if (!numeric_from_variant(p_value, value, r_error)) {
++				return false;
++			}
++			write_value<long double>(data, (long double)value);
++			return true;
++		}
++		case FFI_TYPE_POINTER:
++			if (p_value.get_type() == Variant::NIL) {
++				write_value<void *>(data, nullptr);
++				return true;
++			}
++			if (p_value.get_type() == Variant::INT || p_value.get_type() == Variant::FLOAT) {
++				double address = 0.0;
++				if (!numeric_from_variant(p_value, address, r_error)) {
++					return false;
++				}
++				write_value<void *>(data, (void *)(uintptr_t)address);
++				return true;
++			}
++			r_error = vformat("CFFI web provider returned %s for a pointer return; return an address integer or null", Variant::get_type_name(p_value.get_type()));
++			return false;
++		case FFI_TYPE_STRUCT:
++			if (p_value.get_type() == Variant::NIL) {
++				memset(data, 0, p_type->size);
++				return true;
++			}
++			if (p_value.get_type() == Variant::INT || p_value.get_type() == Variant::FLOAT) {
++				double address = 0.0;
++				if (!numeric_from_variant(p_value, address, r_error)) {
++					return false;
++				}
++				memcpy(data, (const void *)(uintptr_t)address, p_type->size);
++				return true;
++			}
++			r_error = "CFFI web provider returned a struct; return an address containing the struct bytes";
++			return false;
++		case FFI_TYPE_COMPLEX:
++			r_error = "complex return values are not supported by the CFFI web provider bridge";
++			return false;
++		default:
++			r_error = vformat("unsupported CFFI web return type %d", (int)p_type->type);
++			return false;
++	}
++}
++
++static bool js_value_to_cffi(const Ref<CFFIType> &p_type, const Variant &p_value, Variant &r_result, String &r_error) {
++	if (p_type.is_null()) {
++		r_error = "the CFFI callback argument type is missing";
++		return false;
++	}
++	const ffi_type &type = p_type->get_ffi_type();
++	switch (type.type) {
++		case FFI_TYPE_VOID:
++			r_result = Variant();
++			return true;
++		case FFI_TYPE_POINTER: {
++			if (p_value.get_type() == Variant::NIL) {
++				r_result = Variant();
++				return true;
++			}
++			if (p_value.get_type() == Variant::OBJECT) {
++				Ref<CFFIPointer> pointer = p_value;
++				if (pointer.is_valid()) {
++					r_result = pointer;
++					return true;
++				}
++			}
++			CFFIPointerType *pointer_type = Object::cast_to<CFFIPointerType>(p_type.ptr());
++			if (pointer_type == nullptr) {
++				r_error = "the generic pointer type cannot be passed to a web CFFI callback";
++				return false;
++			}
++			double address = 0.0;
++			if (!numeric_from_variant(p_value, address, r_error)) {
++				return false;
++			}
++			r_result = memnew(CFFIPointer(pointer_type->get_element_type(), (uint8_t *)(uintptr_t)address));
++			return true;
++		}
++		case FFI_TYPE_STRUCT: {
++			if (p_value.get_type() == Variant::NIL) {
++				r_result = Variant();
++				return true;
++			}
++			double address = 0.0;
++			if (!numeric_from_variant(p_value, address, r_error)) {
++				return false;
++			}
++			Variant converted;
++			if (!p_type->data_to_variant((const uint8_t *)(uintptr_t)address, converted)) {
++				r_error = "could not convert the struct address passed to the web CFFI callback";
++				return false;
++			}
++			r_result = converted;
++			return true;
++		}
++		case FFI_TYPE_COMPLEX:
++			r_error = "complex values are not supported by the CFFI web callback bridge";
++			return false;
++		default: {
++			PackedByteArray buffer;
++			if (!p_type->variant_to_data(p_value, buffer)) {
++				r_error = vformat("could not convert argument %s to CFFI type %s", Variant::get_type_name(p_value.get_type()), p_type->get_name());
++				return false;
++			}
++			Variant converted;
++			if (!p_type->data_to_variant(buffer.ptr(), converted)) {
++				r_error = vformat("could not read the CFFI callback argument of type %s", p_type->get_name());
++				return false;
++			}
++			r_result = converted;
++			return true;
++		}
++	}
++}
++
++static bool cffi_value_to_js(const Ref<CFFIType> &p_type, const Variant &p_value, Variant &r_result, String &r_error) {
++	if (p_type.is_null()) {
++		r_error = "the CFFI callback return type is missing";
++		return false;
++	}
++	const ffi_type &type = p_type->get_ffi_type();
++	if (type.type == FFI_TYPE_VOID) {
++		r_result = Variant();
++		return true;
++	}
++	if (type.type == FFI_TYPE_STRUCT || type.type == FFI_TYPE_COMPLEX) {
++		r_error = vformat("the CFFI web callback bridge cannot return %s values", p_type->get_name());
++		return false;
++	}
++	PackedByteArray buffer;
++	if (!p_type->variant_to_data(p_value, buffer)) {
++		r_error = vformat("could not convert the CFFI callback return value to %s", p_type->get_name());
++		return false;
++	}
++	return ffi_to_js_value(&type, buffer.ptr(), r_result, r_error);
++}
++
++class CFFIWebCallback : public CallableCustom {
++	Ref<CFFIWebCallableState> state;
++
++	static bool compare_equal(const CallableCustom *p_a, const CallableCustom *p_b) {
++		return p_a == p_b;
++	}
++
++	static bool compare_less(const CallableCustom *p_a, const CallableCustom *p_b) {
++		return (uintptr_t)p_a < (uintptr_t)p_b;
++	}
++
++public:
++	explicit CFFIWebCallback(const Ref<CFFIWebCallableState> &p_state) : state(p_state) {}
++
++	uint32_t hash() const override {
++		return (uint32_t)(uintptr_t)this;
++	}
++
++	String get_as_text() const override {
++		return "CFFIWebCallback";
++	}
++
++	CompareEqualFunc get_compare_equal_func() const override {
++		return compare_equal;
++	}
++
++	CompareLessFunc get_compare_less_func() const override {
++		return compare_less;
++	}
++
++	bool is_valid() const override {
++		return state.is_valid() && state->callable.is_valid();
++	}
++
++	ObjectID get_object() const override {
++		return ObjectID();
++	}
++
++	void call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const override {
++		r_call_error.error = Callable::CallError::CALL_OK;
++		r_return_value = Variant();
++		if (!state.is_valid() || !state->callable.is_valid()) {
++			r_call_error.error = Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL;
++			return;
++		}
++		if (p_argcount != 1 || p_arguments == nullptr || p_arguments[0]->get_type() != Variant::ARRAY) {
++			r_call_error.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
++			return;
++		}
++		Array js_args = *p_arguments[0];
++		const CFFITypeVector &types = state->argument_types.get_fields();
++		if (js_args.size() != (int)types.size()) {
++			ERR_PRINT(vformat("CFFI web callback expected %d arguments, got %d.", (int)types.size(), js_args.size()));
++			r_call_error.error = Callable::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
++			r_call_error.expected = (int)types.size();
++			return;
++		}
++		Array gd_args;
++		gd_args.resize((int)types.size());
++		for (int i = 0; i < (int)types.size(); ++i) {
++			Variant gd_arg;
++			String error;
++			if (!js_value_to_cffi(types[i], js_args[i], gd_arg, error)) {
++				ERR_PRINT(vformat("CFFI web callback argument %d: %s", i, error));
++				r_call_error.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
++				r_call_error.argument = i;
++				return;
++			}
++			gd_args[i] = gd_arg;
++		}
++		Variant gd_result = state->callable.callv(gd_args);
++		Variant js_result;
++		String error;
++		if (!cffi_value_to_js(state->return_type, gd_result, js_result, error)) {
++			ERR_PRINT(vformat("CFFI web callback return value: %s", error));
++			r_call_error.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
++			return;
++		}
++		r_return_value = js_result;
++	}
++};
++
++Ref<CFFICallableFunction> create_callable_function(const Callable &p_callable, const Ref<CFFIType> &p_return_type, const CFFITypeTuple &p_argument_types, String &r_error) {
++	if (!p_callable.is_valid()) {
++		r_error = "Callable is invalid";
++		return Ref<CFFICallableFunction>();
++	}
++	Object *bridge = get_js_bridge();
++	if (bridge == nullptr) {
++		r_error = "JavaScriptBridge is not available for the CFFI web callback bridge";
++		return Ref<CFFICallableFunction>();
++	}
++	Ref<CFFIWebCallableState> state = memnew(CFFIWebCallableState);
++	state->callable = p_callable;
++	state->return_type = p_return_type;
++	state->argument_types = p_argument_types;
++
++	Callable adapter(memnew(CFFIWebCallback(state)));
++	Variant adapter_value = adapter;
++	Variant js_callback = bridge->call("create_callback", adapter_value);
++	if (js_callback.get_type() != Variant::OBJECT || js_callback.get_validated_object() == nullptr) {
++		r_error = "JavaScriptBridge.create_callback() failed";
++		return Ref<CFFICallableFunction>();
++	}
++
++	const Variant *args[] = { &js_callback };
++	Variant token_value;
++	String helper_error;
++	if (!call_helper("registerFunction", args, 1, token_value, helper_error)) {
++		r_error = helper_error;
++		return Ref<CFFICallableFunction>();
++	}
++	int token = (int)token_value;
++	if (token <= 0) {
++		r_error = "the CFFI web provider bridge could not register the callback";
++		return Ref<CFFICallableFunction>();
++	}
++	return memnew(CFFICallableFunction(p_callable, p_return_type, p_argument_types, (void *)(uintptr_t)token, state, js_callback));
++}
++
++bool call_provider(int p_token, ffi_cif *p_cif, void *rvalue, void **p_args) {
++	if (p_cif == nullptr) {
++		set_error("CFFI web provider call has no prototype");
++		return false;
++	}
++
++	std::vector<Variant> values;
++	values.reserve((size_t)p_cif->nargs + 1);
++	values.push_back(Variant(p_token));
++
++	String error;
++	for (unsigned int i = 0; i < p_cif->nargs; ++i) {
++		Variant argument;
++		if (!p_cif->arg_types || !p_cif->arg_types[i] || !p_args || !p_args[i]) {
++			error = vformat("CFFI web provider argument %d is missing", (int)i);
++			set_error(error);
++			return false;
++		}
++		if (!ffi_to_js_value(p_cif->arg_types[i], p_args[i], argument, error)) {
++			set_error(vformat("CFFI web provider argument %d: %s", (int)i, error));
++			return false;
++		}
++		values.push_back(argument);
++	}
++
++	std::vector<const Variant *> arg_ptrs;
++	arg_ptrs.reserve(values.size());
++	for (const Variant &value : values) {
++		arg_ptrs.push_back(&value);
++	}
++
++	Variant result;
++	if (!call_helper("call", arg_ptrs.data(), (int)arg_ptrs.size(), result, error)) {
++		set_error(error);
++		return false;
++	}
++
++	Variant js_error;
++	if (!call_helper("takeError", nullptr, 0, js_error, error)) {
++		set_error(error);
++		return false;
++	}
++	if (js_error.get_type() != Variant::NIL && !String(js_error).is_empty()) {
++		set_error(String(js_error));
++		return false;
++	}
++
++	if (p_cif->rtype == nullptr) {
++		set_error("CFFI web provider call has no return type");
++		return false;
++	}
++	if (p_cif->rtype->type != FFI_TYPE_VOID) {
++		if (rvalue == nullptr) {
++			set_error("CFFI web provider returned a value but has no return buffer");
++			return false;
++		}
++		if (!js_to_ffi_value(result, p_cif->rtype, rvalue, error)) {
++			set_error(error);
++			return false;
++		}
++	}
++	return true;
++}
++
++} // namespace web
++} // namespace cffi
++
++#endif // WEB_ENABLED
+diff --git a/modules/cffi/web/cffi_web.h b/modules/cffi/web/cffi_web.h
+new file mode 100644
+index 00000000000..807cc1dffb6
+--- /dev/null
++++ b/modules/cffi/web/cffi_web.h
+@@ -0,0 +1,53 @@
++#ifndef CFFI_WEB_H
++#define CFFI_WEB_H
++
++#ifdef WEB_ENABLED
++
++#include "core/string/ustring.h"
++#include "core/variant/callable.h"
++#include "core/variant/variant.h"
++
++#include "ffi.h"
++
++#include "../cffi_type.hpp"
++#include "../cffi_type_tuple.hpp"
++
++namespace cffi {
++
++class CFFICallableFunction;
++
++// Shared state between a CFFICallableFunction and its JavaScript callback
++// adapter. Kept in a RefCounted object so set_callable() can update the
++// callback without replacing the already-registered JavaScript function.
++class CFFIWebCallableState : public RefCounted {
++public:
++	Callable callable;
++	Ref<CFFIType> return_type;
++	CFFITypeTuple argument_types;
++};
++
++namespace web {
++
++// Install the global JavaScript provider bridge (idempotent).
++void install();
++
++// Provider registry used by CFFILibraryHandle::open/get_function.
++bool has_library(const String &p_name);
++int acquire_function(const String &p_library, const String &p_function);
++int acquire_global(const String &p_library, const String &p_name);
++
++// Called by the web ffi_call() for provider-backed function addresses.
++bool call_provider(int p_token, ffi_cif *p_cif, void *rvalue, void **p_args);
++
++// Returns and clears the error left by the last provider call on this thread.
++bool take_error(String &r_error);
++
++// Creates a JavaScript-backed CFFICallableFunction for CFFI.create_function().
++Ref<CFFICallableFunction> create_callable_function(const Callable &p_callable, const Ref<CFFIType> &p_return_type, const CFFITypeTuple &p_argument_types, String &r_error);
++
++} // namespace web
++} // namespace cffi
++
++#endif // WEB_ENABLED
++
++#endif // CFFI_WEB_H
+diff --git a/modules/cffi/web/cffi_web_ffi.cpp b/modules/cffi/web/cffi_web_ffi.cpp
+new file mode 100644
+index 00000000000..1e73199f904
+--- /dev/null
++++ b/modules/cffi/web/cffi_web_ffi.cpp
+@@ -0,0 +1,101 @@
++#include "ffi.h"
++
++#include "cffi_web.h"
++
++#include <string.h>
++
++#define CFFI_WEB_FFI_TYPE(name, ctype, type_id) \
++	ffi_type name = { sizeof(ctype), (unsigned short)alignof(ctype), type_id, nullptr }
++
++CFFI_WEB_FFI_TYPE(ffi_type_void, char, FFI_TYPE_VOID);
++CFFI_WEB_FFI_TYPE(ffi_type_uint8, uint8_t, FFI_TYPE_UINT8);
++CFFI_WEB_FFI_TYPE(ffi_type_sint8, int8_t, FFI_TYPE_SINT8);
++CFFI_WEB_FFI_TYPE(ffi_type_uint16, uint16_t, FFI_TYPE_UINT16);
++CFFI_WEB_FFI_TYPE(ffi_type_sint16, int16_t, FFI_TYPE_SINT16);
++CFFI_WEB_FFI_TYPE(ffi_type_uint32, uint32_t, FFI_TYPE_UINT32);
++CFFI_WEB_FFI_TYPE(ffi_type_sint32, int32_t, FFI_TYPE_SINT32);
++CFFI_WEB_FFI_TYPE(ffi_type_uint64, uint64_t, FFI_TYPE_UINT64);
++CFFI_WEB_FFI_TYPE(ffi_type_sint64, int64_t, FFI_TYPE_SINT64);
++CFFI_WEB_FFI_TYPE(ffi_type_float, float, FFI_TYPE_FLOAT);
++CFFI_WEB_FFI_TYPE(ffi_type_double, double, FFI_TYPE_DOUBLE);
++CFFI_WEB_FFI_TYPE(ffi_type_longdouble, long double, FFI_TYPE_LONGDOUBLE);
++CFFI_WEB_FFI_TYPE(ffi_type_pointer, void *, FFI_TYPE_POINTER);
++CFFI_WEB_FFI_TYPE(ffi_type_schar, signed char, FFI_TYPE_SINT8);
++CFFI_WEB_FFI_TYPE(ffi_type_uchar, unsigned char, FFI_TYPE_UINT8);
++CFFI_WEB_FFI_TYPE(ffi_type_sshort, short, FFI_TYPE_SINT16);
++CFFI_WEB_FFI_TYPE(ffi_type_ushort, unsigned short, FFI_TYPE_UINT16);
++CFFI_WEB_FFI_TYPE(ffi_type_sint, int, FFI_TYPE_SINT32);
++CFFI_WEB_FFI_TYPE(ffi_type_uint, unsigned int, FFI_TYPE_UINT32);
++CFFI_WEB_FFI_TYPE(ffi_type_slong, long, sizeof(long) == 8 ? FFI_TYPE_SINT64 : FFI_TYPE_SINT32);
++CFFI_WEB_FFI_TYPE(ffi_type_ulong, unsigned long, sizeof(unsigned long) == 8 ? FFI_TYPE_UINT64 : FFI_TYPE_UINT32);
++ffi_type ffi_type_complex_float = { sizeof(float) * 2, (unsigned short)alignof(float), FFI_TYPE_COMPLEX, nullptr };
++ffi_type ffi_type_complex_double = { sizeof(double) * 2, (unsigned short)alignof(double), FFI_TYPE_COMPLEX, nullptr };
++ffi_type ffi_type_complex_longdouble = { sizeof(long double) * 2, (unsigned short)alignof(long double), FFI_TYPE_COMPLEX, nullptr };
++
++ffi_status ffi_prep_cif(ffi_cif *cif, ffi_abi abi, unsigned int nargs, ffi_type *rtype, ffi_type **atypes) {
++	if (cif == nullptr || rtype == nullptr) {
++		return FFI_BAD_TYPEDEF;
++	}
++	cif->abi = abi;
++	cif->nargs = nargs;
++	cif->arg_types = atypes;
++	cif->rtype = rtype;
++	cif->bytes = 0;
++	cif->flags = 0;
++	return FFI_OK;
++}
++
++void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue) {
++	// WebAssembly cannot invoke a raw machine-code address with a runtime
++	// signature. Function addresses returned by the web library handles are
++	// provider tokens; dispatch those through the JavaScript provider bridge.
++	cffi::web::call_provider((int)(uintptr_t)fn, cif, rvalue, avalue);
++}
++
++ffi_status ffi_get_struct_offsets(ffi_abi abi, ffi_type *struct_type, size_t *offsets) {
++	if (struct_type == nullptr || struct_type->elements == nullptr) {
++		return FFI_BAD_TYPEDEF;
++	}
++
++	size_t size = 0;
++	size_t alignment = 1;
++	unsigned int index = 0;
++	for (ffi_type **element = struct_type->elements; *element != nullptr; ++element) {
++		const ffi_type *field = *element;
++		const size_t field_alignment = field->alignment > 0 ? field->alignment : 1;
++		size = (size + field_alignment - 1) & ~(field_alignment - 1);
++		if (offsets != nullptr) {
++			offsets[index] = size;
++		}
++		size += field->size;
++		if (field_alignment > alignment) {
++			alignment = field_alignment;
++		}
++		++index;
++	}
++
++	size = (size + alignment - 1) & ~(alignment - 1);
++	struct_type->size = size;
++	struct_type->alignment = (unsigned short)alignment;
++	return FFI_OK;
++}
++
++ffi_closure *ffi_closure_alloc(size_t size, void **code) {
++	if (code != nullptr) {
++		*code = nullptr;
++	}
++	return nullptr;
++}
++
++void ffi_closure_free(void *closure) {
++	(void)closure;
++}
++
++ffi_status ffi_prep_closure_loc(ffi_closure *closure, ffi_cif *cif, void (*fun)(ffi_cif *, void *, void **, void *), void *user_data, void *code) {
++	(void)closure;
++	(void)cif;
++	(void)fun;
++	(void)user_data;
++	(void)code;
++	return FFI_BAD_ABI;
++}
+diff --git a/modules/cffi/web/ffi.h b/modules/cffi/web/ffi.h
+new file mode 100644
+index 00000000000..4ca4fda4b41
+--- /dev/null
++++ b/modules/cffi/web/ffi.h
+@@ -0,0 +1,103 @@
++#ifndef CFFI_WEB_FFI_H
++#define CFFI_WEB_FFI_H
++
++// Minimal libffi-compatible type/layout layer for the Web build.
++//
++// WebAssembly cannot call arbitrary native function pointers through libffi,
++// and browsers do not provide the native dynamic loader. The CFFI module still
++// compiles the real CFFI classes for the web template so every script and type
++// annotation parses identically on both platforms. Type metadata and memory
++// operations use the wasm linear address space; function invocation goes
++// through the web provider bridge in cffi_web.cpp.
++
++#include <stddef.h>
++#include <stdint.h>
++
++#define FFI_TYPE_VOID 0
++#define FFI_TYPE_INT 1
++#define FFI_TYPE_FLOAT 2
++#define FFI_TYPE_DOUBLE 3
++#define FFI_TYPE_LONGDOUBLE 4
++#define FFI_TYPE_UINT8 5
++#define FFI_TYPE_SINT8 6
++#define FFI_TYPE_UINT16 7
++#define FFI_TYPE_SINT16 8
++#define FFI_TYPE_UINT32 9
++#define FFI_TYPE_SINT32 10
++#define FFI_TYPE_UINT64 11
++#define FFI_TYPE_SINT64 12
++#define FFI_TYPE_STRUCT 13
++#define FFI_TYPE_POINTER 14
++#define FFI_TYPE_COMPLEX 15
++
++// Match the native libffi targets: CFFI exposes the complex scalar type names
++// when the target has them, even though value conversion for them is still
++// rejected by CFFIType.
++#define FFI_TARGET_HAS_COMPLEX_TYPE
++
++typedef struct _ffi_type {
++	size_t size;
++	unsigned short alignment;
++	unsigned short type;
++	struct _ffi_type **elements;
++} ffi_type;
++
++typedef enum {
++	FFI_OK = 0,
++	FFI_BAD_TYPEDEF = 1,
++	FFI_BAD_ABI = 2,
++	FFI_BAD_ARGTYPE = 3,
++} ffi_status;
++
++typedef enum {
++	FFI_DEFAULT_ABI = 0,
++} ffi_abi;
++
++typedef struct {
++	ffi_abi abi;
++	unsigned int nargs;
++	ffi_type **arg_types;
++	ffi_type *rtype;
++	unsigned int bytes;
++	unsigned int flags;
++} ffi_cif;
++
++typedef struct _ffi_closure {
++	int reserved;
++} ffi_closure;
++
++typedef uint64_t ffi_arg;
++
++extern ffi_type ffi_type_void;
++extern ffi_type ffi_type_uint8;
++extern ffi_type ffi_type_sint8;
++extern ffi_type ffi_type_uint16;
++extern ffi_type ffi_type_sint16;
++extern ffi_type ffi_type_uint32;
++extern ffi_type ffi_type_sint32;
++extern ffi_type ffi_type_uint64;
++extern ffi_type ffi_type_sint64;
++extern ffi_type ffi_type_float;
++extern ffi_type ffi_type_double;
++extern ffi_type ffi_type_longdouble;
++extern ffi_type ffi_type_pointer;
++extern ffi_type ffi_type_schar;
++extern ffi_type ffi_type_uchar;
++extern ffi_type ffi_type_sshort;
++extern ffi_type ffi_type_ushort;
++extern ffi_type ffi_type_sint;
++extern ffi_type ffi_type_uint;
++extern ffi_type ffi_type_slong;
++extern ffi_type ffi_type_ulong;
++extern ffi_type ffi_type_complex_float;
++extern ffi_type ffi_type_complex_double;
++extern ffi_type ffi_type_complex_longdouble;
++
++ffi_status ffi_prep_cif(ffi_cif *cif, ffi_abi abi, unsigned int nargs, ffi_type *rtype, ffi_type **atypes);
++void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue);
++ffi_status ffi_get_struct_offsets(ffi_abi abi, ffi_type *struct_type, size_t *offsets);
++ffi_closure *ffi_closure_alloc(size_t size, void **code);
++void ffi_closure_free(void *closure);
++ffi_status ffi_prep_closure_loc(ffi_closure *closure, ffi_cif *cif, void (*fun)(ffi_cif *, void *, void **, void *), void *user_data, void *code);
++
++#endif // CFFI_WEB_FFI_H

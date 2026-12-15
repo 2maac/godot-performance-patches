@@ -51,3 +51,7 @@ modules/cffi/register_types.cpp
 modules/cffi/register_types.h
 modules/cffi/stream_peer_cffi_pointer.cpp
 modules/cffi/stream_peer_cffi_pointer.hpp
+modules/cffi/web/cffi_web.cpp
+modules/cffi/web/cffi_web.h
+modules/cffi/web/cffi_web_ffi.cpp
+modules/cffi/web/ffi.h

@@ -1,7 +1,7 @@
 # 0003-web-html5-fast-export — HTML5 Fast export platform and web hooks (Forward+ on WebGPU only)
 
 **Layer paths:** `patches/0003-web-html5-fast-export/` (this directory)
-**Files covered:** 19 paths (authoritative list: [`0003-web-html5-fast-export.layer`](0003-web-html5-fast-export.layer); the diff is [`0003-web-html5-fast-export.patch`](0003-web-html5-fast-export.patch))
+**Files covered:** 25 paths (authoritative list: [`0003-web-html5-fast-export.layer`](0003-web-html5-fast-export.layer); the diff is [`0003-web-html5-fast-export.patch`](0003-web-html5-fast-export.patch))
 **Order:** 3 of 10 — applied after `../0002-modules-cffi/README.md` and before `../0004-webgpu-driver/README.md`
 **Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
 **Related layers:**
@@ -12,7 +12,7 @@ This layer is the **web platform half** of "Godot Engine": the `HTML5 Fast` expo
 display-server hooks for the RenderingDevice path, the JS engine-wrapper/library changes the exported
 page needs, and the build flags that make the wasm template **Forward+ on WebGPU only**. The WebGPU
 driver, renderer seams, project settings and PCK decoder are other layers and are only referenced
-here; the layer file is authoritative and matches the patch headers (verify the 19 paths in §7).
+here; the layer file is authoritative and matches the patch headers (verify the 25 paths in §7).
 
 ---
 
@@ -35,15 +35,17 @@ here; the layer file is authoritative and matches the patch headers (verify the 
    options are removed and `find_export_template()`/`exists_export_template()` look only at
    `<project>/exports/web_fast.zip` (`TEMPLATE_DIR = "res://exports"`, `TEMPLATE_FILE =
 "web_fast.zip"`). Grit builds it per project, per export (0001/0007).
-4. **Web templates never contain CFFI.** Layer 0007 always appends `module_cffi_enabled=no` for web
-   (module in 0002), so the exporter scans project GDScript and **refuses the export** when CFFI is
-   referenced — dialog *and* scripted/CLI exports, before anything is written.
+4. **Web templates contain the CFFI runtime.** Layer 0002 supplies an API-compatible web runtime
+   (`modules/cffi/web/`; providers for native calls, callbacks via `CFFI.create_function`) and
+   layer 0007 no longer disables the module for web. This layer's `javascript_bridge_singleton.cpp`
+   change propagates GDScript callback return values back to JavaScript, which web CFFI callbacks
+   need; the old HTML5 CFFI refusal was removed from the exporter and Grit pre-flight.
 5. **No shader bake, no `WebGPU` GDScript singleton.** The HTML5 preset has no `shader_baker/enabled`
    option (removed 2026-12-05; confirmed by `get_export_options()` and `EditorExportPlatformWeb.xml`),
    and no `WebGPU` singleton exists in the applied tree; WebGPU diagnostics are project settings
    (layer 0004).
 
-## 2. What the 19 files do, by area
+## 2. What the 25 files do, by area
 
 ### 2.1 Export platform — `export/export.cpp`, `export/export_plugin.{h,cpp}`, `export/export_plugin_fast.h`, `doc_classes/EditorExportPlatformWeb.xml`
 
@@ -61,14 +63,10 @@ here; the layer file is authoritative and matches the patch headers (verify the 
     `rendering/renderer/rendering_method.web` (falling back to the base `rendering_method`),
     normalizes through layer 0005's `normalize_web_rendering_method()`, and errors unless the result
     is `forward_plus`; called from `has_valid_export_configuration()` and `export_project()`.
-  - **CFFI gate** (new): `get_gdscript_cffi_usage_error()` walks `res://` and textually scans `.gd`
-    files (comments and string literals skipped, raw strings handled; feature-gated code still
-    counts) for the 14 GDScript-visible names registered by layer 0002 (the `CFFI` singleton plus
-    `CFFIScope`, `CFFILibraryHandle`, `CFFIFunction`, `CFFICallableFunction`, `CFFIType`,
-    `CFFIArrayType`, `CFFIPointerType`, `CFFIStructType`, `CFFIPointer`, `CFFISpan`, `CFFIOwnedArray`,
-    `CFFIOwnedValue`, `StreamPeerCFFIPointer`). Cached for one second (the editor polls validation
-    every frame), force-rescanned on export. Message: `"CFFI is not available in HTML5 exports: ..."`
-    plus `"CFFI is used in: res://…:<line>, ..."` (max 8 files, then "and N more").
+  - **CFFI web support**: the former HTML5 CFFI gate (`get_gdscript_cffi_usage_error()` and its
+    `cffi_gdscript_names[]` scan) was removed once layer 0002 began compiling CFFI into web
+    templates. This platform now only keeps the WebGPU renderer gate; shared CFFI scripts export
+    normally and run against the web CFFI runtime.
   - **HTML config** `_fix_html()`: writes the `$GODOT_CONFIG` JSON for the exported page; the
     Fast-specific change is `config["renderingDriver"] = "webgpu"` (old
     `godotPoolSize`/`emscriptenPoolSize` entries are gone). It keeps
@@ -219,12 +217,13 @@ here; the layer file is authoritative and matches the patch headers (verify the 
 | Single `rendering/renderer/rendering_method.web = forward_plus` + legacy normalization; `webgpu`/`opengl3` SCons options and web `rendering_device = webgpu` | `main/main.cpp`, `core/config/project_settings.*`, `SConstruct` | 0005 |
 | Per-project `res://exports/web_fast.zip`, no `custom_template` | `export_plugin_fast.h`, `export.cpp` | **0003** |
 | Template orchestration, preset creation (`HTML5 Fast`, threads off by default), PCK key → template | `modules/grit/editor/grit_export_plugin.cpp` | 0001 |
-| Template build flags (`webgpu=yes opengl3=no module_cffi_enabled=no forward_mobile_renderer=no`, `threads=…`, `maximum_memory=…`) and zip assembly | applied-tree `tools/grit_build.py` | 0007 |
+| Template build flags (`webgpu=yes opengl3=no forward_mobile_renderer=no`, `threads=…`, `maximum_memory=…`) and zip assembly | applied-tree `tools/grit_build.py` | 0007 |
 | `threads=yes` opt-in (`variant/thread_support`) + COOP/COEP requirement; threads fix (`-pthread` + preallocated pool, real `hardwareConcurrency`, no lazy starts) | preset option in `export_plugin.cpp`; `detect.py`, `config.js`, `library_godot_os.js`, `os_web.cpp`; `crossOriginIsolated` gate in `js/engine/features.js` | **0003** (option/fix); feature gate base/0005 |
 | Embree/`raycast` occlusion culling compiled for web | `detect.py` (`module_raycast_enabled: True`) | **0003** (sources upstream-vendored) |
 | Safari per-stage storage-buffer limits requested from the adapter; 44-sampled-texture Forward+ cluster gate (Safari 44, Chrome/Dawn 48) | `Engine.requestWebGPUDevice()` required limits; `render_forward_clustered.cpp` `get_device_requirements()`, `renderer_compositor_rd.cpp` limit check | **0003** (request); 0005 (gate) |
 | Runtime SPIR-V→WGSL (Tint in wasm); no translator module in the page | driver + vendored Tint; `engine.js` only requests/passes the `GPUDevice` | 0004 (0006 vendored) |
-| HTML5 export refuses GDScript that references CFFI (dialog and CLI, before writing) | `export_plugin.cpp` scan | **0003** |
+| Web CFFI runtime present in HTML5 templates (the former export refusal is gone) | `modules/cffi/web/` + module enabled by `tools/grit_build.py` | **0002** (runtime); 0007 (flags) |
+| JavaScriptBridge callback returns propagate GDScript results to JavaScript (needed by synchronous `CFFI.create_function` callbacks) | `platform/web/javascript_bridge_singleton.cpp` `_callback()` | **0003** |
 | No shader-bake option in the HTML5 preset; no `WebGPU` GDScript singleton (diagnostics are project settings) | `get_export_options()` has no `shader_baker/*`; singleton absent from the applied tree; `drivers/webgpu/webgpu_project_settings.cpp` | **0003** (option absent); 0004 (settings/translation) |
 | White-box PCK V2 templates (fresh per-export key baked into the template) | `core/io/file_access_encrypted.*`, `file_access_pack.*`; template build | 0005 (format); 0001/0007 (wiring) |
 | Editor-only vs template compilation (`#ifdef TOOLS_ENABLED`; `godot.editor.*` vs `godot.*`) | `web_main.cpp`, `os_web.cpp`, `emscripten_helpers.py` | **0003** |
@@ -234,12 +233,13 @@ Easy-to-miss contracts: **COOP/COEP** — `threads=yes` needs a secure, cross-or
 `crossOriginIsolated === true`), else the shell reports "Cross-Origin Isolation - Check that the web
 server configuration sends the correct headers."; a PWA can inject the headers via its service
 worker, which only helps a served PWA, while `threads=no` (the Fast default) runs from any static
-host. **Refresh rate** is a measurement (a backgrounded startup leaves it at `-1.0`). **CFFI refusal**
-is deliberately conservative (a dead token outside a string blocks the export). **Encryption** is the
+host. **Refresh rate** is a measurement (a backgrounded startup leaves it at `-1.0`). **CFFI web
+support** is built into the template; no export gate remains (layer 0002 owns the runtime, and the
+JavaScriptBridge fix here makes callbacks synchronous). **Encryption** is the
 generic preset feature plus the per-project white-box template; template and pack are a pair —
 re-export both (V1/MD5 is refused).
 
-## 4. File map (19 paths)
+## 4. File map (25 paths)
 
 | file | what it does here |
 |---|---|
@@ -247,9 +247,10 @@ re-export both (V1/MD5 is refused).
 | `platform/web/display_server_web.cpp` and `platform/web/display_server_web.h` | WebGPU context/device/compositor init/teardown, swapchain resize, measured refresh rate; header holds the WebGPU `RenderingContextDriver`/`RenderingDevice` members; stock web display server otherwise. |
 | `platform/web/emscripten_helpers.py` | Template-zip comment (no translator module); editor-vs-template naming; PWA files in the template branch. |
 | `platform/web/export/export.cpp` | Registers only the `HTML5 Fast` export platform. |
-| `platform/web/export/export_plugin.cpp` | Inherited stock web export (options, HTML config, extraction, PWA, encryption via `save_pack()`); new renderer + CFFI validation; writes `pthreadPoolSize` (from `threading/worker_pool/max_threads`) into the HTML shell config. |
-| `platform/web/export/export_plugin.h` and `platform/web/export/export_plugin_fast.h` | Renderer/CFFI check declarations; `EditorExportPlatformWebFast` (name, `res://exports/web_fast.zip` resolution, template-missing error filtering). |
+| `platform/web/export/export_plugin.cpp` | Inherited stock web export (options, HTML config, extraction, PWA, encryption via `save_pack()`); new renderer validation (CFFI gate removed); writes `pthreadPoolSize` (from `threading/worker_pool/max_threads`) into the HTML shell config. |
+| `platform/web/export/export_plugin.h` and `platform/web/export/export_plugin_fast.h` | Renderer check declarations; `EditorExportPlatformWebFast` (name, `res://exports/web_fast.zip` resolution, template-missing error filtering). |
 | `platform/web/godot_js.h` | Drops the thread-pool-size query; adds the refresh-rate getter. |
+| `platform/web/javascript_bridge_singleton.cpp` | Propagates the GDScript `Callable` return value from `JavaScriptObjectImpl::_callback()` to JS (`Variant ret = obj->_callable.call(arg)`), so web `CFFI.create_function` callbacks return synchronously. |
 | `platform/web/js/engine/config.js` | `renderingDriver`, `preinitializedWebGPUDevice`, explicit option parsing, pthread-pool default (`max(2,hardwareConcurrency)`, no 8 cap). |
 | `platform/web/js/engine/engine.js` | rAF refresh-rate probe; `Engine.requestWebGPUDevice()` (features/limits/device-loss handlers); device pre-init in `startGame()`. |
 | `platform/web/js/libs/audio.worklet.js` | Bounded pending input chunks with acks and timestamps. |
@@ -278,7 +279,7 @@ helper also appends `threads=yes|no` and any `GRIT_*` extras):
 
 ```sh
 scons platform=web target=template_release webgpu=yes opengl3=no optimize=speed \
-  module_cffi_enabled=no forward_mobile_renderer=no threads=no
+  forward_mobile_renderer=no threads=no
 ```
 
 - `webgpu=yes` is a global SCons option (layer 0005's `SConstruct`); on web it turns
@@ -346,7 +347,8 @@ Verify these names by grepping an applied tree:
    (all exports share the Grit toolchain engine source).
 4. Keep the invariants: Forward+ on WebGPU only; no WebGL 2 / Forward Mobile web path;
    `webgpu=yes opengl3=no forward_mobile_renderer=no`; no shader-bake option; no `WebGPU` singleton;
-   web templates never include CFFI (and the exporter keeps refusing CFFI-using projects);
+   web templates include the CFFI runtime (layer 0002) and no exporter/Grit CFFI refusal remains;
+   `JavaScriptObjectImpl::_callback()` keeps returning the GDScript callable result to JS;
    `rendering/renderer/rendering_method.web` stays the only web renderer selector.
 
 ## 7. Verification and evidence
@@ -354,13 +356,14 @@ Verify these names by grepping an applied tree:
 Run against a pristine checkout with the stack applied (verified against `/tmp/applytest-new`):
 
 ```sh
-# 1. Layer is exactly its 19 files; the Fast platform, WebGPU config and CFFI refusal are present
+# 1. Layer is exactly its 25 files; the Fast platform, WebGPU config and CFFI callback fix are present
 diff <(grep '^+++ b/' patches/0003-web-html5-fast-export/0003-web-html5-fast-export.patch \
         | sed 's|^+++ b/||' | sort) \
      <(sort patches/0003-web-html5-fast-export/0003-web-html5-fast-export.layer)
 grep -n 'class EditorExportPlatformWebFast\|web_fast.zip' <tree>/platform/web/export/export_plugin_fast.h
-grep -n 'renderingDriver.*webgpu\|CFFI is not available in HTML5 exports' \
-  <tree>/platform/web/export/export_plugin.cpp
+grep -n 'renderingDriver.*webgpu' <tree>/platform/web/export/export_plugin.cpp
+grep -n 'Variant ret = obj->_callable.call' <tree>/platform/web/javascript_bridge_singleton.cpp
+grep -rn 'get_gdscript_cffi_usage_error\|CFFI is not available in HTML5' <tree>/platform/web/export <tree>/modules/grit/editor && echo 'stale CFFI gate' || true
 grep -n 'forward_mobile_renderer\|WEBGPU_ENABLED\|maximum_memory' <tree>/platform/web/detect.py
 
 # 2. Bundle round-trip (apply to a fresh checkout, regenerate, byte-compare)
@@ -387,9 +390,10 @@ Expected on a clean run (only the banner shape is stable; renderer wording is fr
   `[Godot] WebGPU uncaptured error`, no `SPIR-V to WGSL failed`, no script-load errors; for
   `threads=yes`, the host sends COOP/COEP and `crossOriginIsolated === true`.
 
-Other checks: **CFFI refusal** — exporting a project that names a CFFI class must exit 1 before
-writing anything, with `CFFI is not available in HTML5 exports: ...`, `CFFI is used in:
-res://…gd:<line>` and no `.html`/`.pck` output. **WebGPU-only template** — a release template contains
+Other checks: **CFFI web support** — exporting a project that names CFFI classes must no longer be
+refused by the exporter or Grit; an exported project can use the web runtime (provider bridge and
+callbacks) as covered in [0002 README §7.4](../0002-modules-cffi/README.md#74-web-cffi-runtime-layers-0002--0003--0007).
+**WebGPU-only template** — a release template contains
 `RenderForwardClustered` and no `SceneForwardMobileShaderRD` (recorded `strings` check). **No shader
 bake** — no `shader_baker/enabled` option on the HTML5 preset and a web PCK has no shader container.
 **Build identity** — builds carry the stack commit, not the upstream base: compute it with

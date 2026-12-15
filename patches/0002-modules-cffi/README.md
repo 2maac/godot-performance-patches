@@ -1,10 +1,10 @@
-# 0002-modules-cffi — CFFI native-FFI module (editor + native templates; not in web templates)
+# 0002-modules-cffi — CFFI FFI module (editor, native templates and API-compatible web runtime)
 
-- **Layer paths:** `modules/cffi/` — 53 paths, **all additions**: `0002-modules-cffi.patch` (203,698 B) has 53 `new file mode` entries, 0 modified, 0 deleted. Nothing outside `modules/cffi/` is changed.
-- **Files covered:** 53 listed paths (map in [§4](#4-file-map-53-paths)); authoritative list [`0002-modules-cffi.layer`](0002-modules-cffi.layer). Keep the two in sync when adding a file.
+- **Layer paths:** `modules/cffi/` — 57 paths, **all additions**: `0002-modules-cffi.patch` has 57 `new file mode` entries, 0 modified, 0 deleted. Nothing outside `modules/cffi/` is changed.
+- **Files covered:** 57 listed paths (map in [§4](#4-file-map-57-paths)); authoritative list [`0002-modules-cffi.layer`](0002-modules-cffi.layer). Keep the two in sync when adding a file.
 - **Order:** applied **2 of 10**, after [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md), before [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md).
 - **Upstream base:** Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock).
-- **Related layers:** [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) (Grit export plugin — calls the HTML5 CFFI refusal before the template build), [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md) (implements the refusal in `platform/web/export/export_plugin.cpp`), [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) (the only other engine-layer GDScript surface in the stack: the MABA 3 enum constants, `WorkerThreadPool.get_thread_count()` and `OS.get_thread_count()`; no CFFI class-reference hook). Build flags are driven by layer 0007 (`tools/grit_build.py`). Top-level inventory: [`../../README.md`](../../README.md).
+- **Related layers:** [`../0001-modules-grit/README.md`](../0001-modules-grit/README.md) (Grit export plugin — no longer refuses HTML5 projects that use CFFI), [`../0003-web-html5-fast-export/README.md`](../0003-web-html5-fast-export/README.md) (web platform; the JavaScriptBridge callback return-value fix and web template flags), [`../0005-engine-renderer-patches/README.md`](../0005-engine-renderer-patches/README.md) (the only other engine-layer GDScript surface in the stack: the MABA 3 enum constants, `WorkerThreadPool.get_thread_count()` and `OS.get_thread_count()`). Build flags are driven by layer 0007 (`tools/grit_build.py`). Top-level inventory: [`../../README.md`](../../README.md).
 
 ## 1. Purpose
 
@@ -16,9 +16,9 @@
 - **Pointers/memory:** `CFFIPointer` (non-owning), `CFFIOwnedValue` (allocated + freed on last reference), `CFFISpan`/`CFFIOwnedArray` (pointer + length), `memcpy`/`memmove`/`memset`/`memcmp`/`memequal`, null-terminated string buffers, struct-field access, `Packed*Array` copies.
 - **Streams:** `StreamPeerCFFIPointer` exposes a native buffer as a `StreamPeer`, so existing pack/unpack helpers work on native memory.
 
-**Why a module, not a GDExtension.** The C++ sources (34 of the 53 files) are compiled into the editor/template with the module system and registered at `MODULE_INITIALIZATION_LEVEL_SCENE`; there is no `.gdextension` and nothing to install at runtime. It is a port of the standalone `godot-cffi` GDExtension: two godot-cpp conveniences the engine lacks are shimmed in `modules/cffi/cffi_compat.hpp` — variadic `Array::make(...)` and `String % Variant` (mapped to `String::sprintf`). Building it into the engine is why web templates had to opt out and why the exporter needs a refusal (§3, §8).
+**Why a module, not a GDExtension.** The C++ sources are compiled into the editor/template with the module system and registered at `MODULE_INITIALIZATION_LEVEL_SCENE`; there is no `.gdextension` and nothing to install at runtime. It is a port of the standalone `godot-cffi` GDExtension: two godot-cpp conveniences the engine lacks are shimmed in `modules/cffi/cffi_compat.hpp` — variadic `Array::make(...)` and `String % Variant` (mapped to `String::sprintf`).
 
-**Platforms.** `modules/cffi/config.py` says `can_build()` only for `macos`, `linuxbsd`, `windows` → the module is in the **editor** and **native export templates** there, absent everywhere else (`web`, Android, iOS, … are skipped with no error; libffi has no wasm target). Windows needs a libffi prefix at build time (`cffi_libffi_path`); macOS uses the SDK's libffi; Linux uses the distro's or the toolchain's prefix. **The HTML5/WebGPU templates never contain it**: `tools/grit_build.py` passes `module_cffi_enabled=no`, so the web wasm has no CFFI symbols (verified §7.5), and `platform/web/export/export_plugin.cpp` refuses to export any project whose GDScript references CFFI.
+**Platforms.** `modules/cffi/config.py` enables `macos`, `linuxbsd`, `windows` and `web`. Native targets use libffi and the OS dynamic loader. Windows needs a libffi prefix at build time (`cffi_libffi_path`); macOS uses the SDK's libffi; Linux uses the distro's or the toolchain's prefix. The **HTML5/WebGPU templates contain the same 14 CFFI classes and the `CFFI` singleton** through a wasm FFI/type layer (§7.4): memory/type/pointer/array/struct/stream operations run on wasm linear memory, while native library calls go through a JavaScript provider bridge. Native dynamic libraries cannot be loaded in a browser, and the web export gate is removed — projects may keep CFFI code in their GDScript.
 
 ## 2. Architecture
 
@@ -300,11 +300,57 @@ Keeps an internal byte cursor; get/put operations happen at the cursor and advan
 | `size` | `int` | `0` | `get_size` / `set_size` | Buffer size in elements. |
 | `size_in_bytes` | `int` | `0` | `get_size_in_bytes` / `set_size_in_bytes` | Buffer size in bytes. |
 
+### 2.7 Web runtime (API-compatible)
+
+The web template compiles the real CFFI C++ classes against `modules/cffi/web/ffi.h`; the 14
+classes, the `CFFI` singleton, all method/property bindings, and wasm32 type metadata are present
+on HTML5. Type parsing, allocations, structs, pointers, arrays, spans, streams and the static
+`CFFI.mem*`/`null_terminated_*` helpers operate on wasm linear memory. Native library loading is
+replaced by a JavaScript provider bridge:
+
+- At module initialization (`register_types.cpp`), `web::install()` installs
+  `globalThis.__godot_cffi_web__`.
+- Register providers from JavaScript (or `JavaScriptBridge.eval`) before using CFFI:
+
+  ```js
+  globalThis.__godot_cffi_web__.registerLibrary("libSystem.B.dylib", {
+      OSAtomicAdd32: function(value, pointer) {
+          return globalThis.__godot_cffi_web__.memory.readInt32(pointer) + value;
+      }
+  });
+  ```
+
+  `registerLibrary(name, library)` stores a JavaScript object; `CFFI.open(name)` succeeds when
+  the name is registered or is a global object (`globalThis[name]`). `get_function(name, ...)`
+  acquires a function property. Provider function arguments are JavaScript numbers for scalar
+  types, integer wasm addresses for pointer arguments, and an address for struct-by-value
+  arguments. Return a number/bool for scalar types, an integer address (or `null`) for pointer
+  returns, and an address containing the bytes for struct-by-value returns. Use the helper's
+  `memory.*` (`readInt8`/`readUint8`/`readInt16`/`readUint16`/`readInt32`/`readUint32`/
+  `readFloat32`/`readFloat64`/`readCString`/`readBytes` and matching `write*`) to access wasm
+  memory from JavaScript.
+- A provider object may expose `globals` (`{name: address}`) or `getGlobalAddress(name)` for
+  `CFFILibraryHandle.get_global()`.
+- `CFFI.create_function(callable, return_type, argument_types)` registers a JavaScript callback
+  wrapper and returns a `CFFICallableFunction` whose code address is a provider token. A
+  JavaScript provider can invoke it with `globalThis.__godot_cffi_web__.call(token, ...args)`.
+  `set_callable()` updates the backing Callable without replacing the registered callback.
+- JavaScriptBridge callbacks propagate the GDScript return value back to JS (layer 0003); this
+  is required for synchronous CFFI callback calls.
+
+`ffi_call` on web dispatches provider-backed function tokens through this bridge; no native
+machine code addresses are invoked. Native `.dylib`/`.so`/`.dll` files cannot be loaded in a
+browser, so each native function used by shared GDScript needs a JavaScript/wasm implementation.
+Provider functions must be called on the main thread; struct/array callback returns and complex
+value conversion are rejected with an explicit error. Raw arbitrary integer function addresses
+remain unsupported, while existing provider `CFFIFunction`s can be wrapped with
+`get_function_at` (their token is preserved).
+
 ## 3. Build configuration
 
 ### 3.1 `config.py` gates (`modules/cffi/config.py`)
 
-`can_build(env, platform)` returns `platform in ("macos", "linuxbsd", "windows")`; `configure(env)` is empty. `get_opts(platform)` adds one path variable:
+`can_build(env, platform)` returns `platform in ("macos", "linuxbsd", "windows", "web")`; `configure(env)` is empty. Web builds compile the real CFFI classes against `modules/cffi/web/ffi.h` and do not need libffi. `get_opts(platform)` adds one path variable:
 
 | Option | Meaning | Required on Windows |
 |---|---|---|
@@ -317,24 +363,25 @@ Keeps an internal byte cursor; get/put operations happen at the cursor and advan
 - **Windows:** `cffi_libffi_path` must be set (missing → `print_error` + `env.Exit(255)` with a vcpkg example); prepends `<prefix>/include`, adds `FFI_STATIC` (otherwise declarations are `__declspec(dllimport)` and fail against the static archive), finds a `*ffi*.lib/.a` in `<prefix>/lib` (preferring `libffi.a`/`ffi.lib` over an import library), and links it on the executable `env` as `-Wl,--whole-archive <archive> -Wl,--no-whole-archive` (whole-archive is needed because GNU ld does not pull members for references it has not seen yet).
 - **macOS/Linux without a prefix:** `env.Append(LIBS=["ffi"])` — macOS ships libffi in the SDK, Linux needs libffi-dev.
 - **macOS/Linux with a prefix:** prepend `<prefix>/include` and link `<prefix>/lib/libffi.a` the same whole-archive way. The Fast Linux/Windows toolchains supply this prefix; `tools/grit_build.py` passes `cffi_libffi_path=<toolchain>/libffi/linux-x86_64` or `.../libffi/3.8.0/mingw64` for native template builds and fails early when the Windows prefix is missing.
+- **Web:** prepend `#modules/cffi/web` to the module include path and compile `web/*.cpp`. `web/ffi.h` supplies wasm32 `ffi_type` metadata plus stub `ffi_prep_cif`/`ffi_call`/closure primitives, so no libffi is linked. `web/cffi_web.cpp` installs the JavaScript provider bridge; `ffi_call` dispatches provider-backed addresses through it.
 
 Sources include `<ffi/ffi.h>` on Apple, `<ffi.h>` elsewhere; complex types are registered only under `FFI_TARGET_HAS_COMPLEX_TYPE`. No libffi source is vendored in this layer.
 
-### 3.3 `module_cffi_enabled=no` and per-platform status
+### 3.3 `module_cffi_enabled` and per-platform status
 
-Every module is gated by an SCons variable `module_<name>_enabled` (default yes). `module_cffi_enabled=no` removes all CFFI sources: the target has neither the 14 ClassDB classes nor the `CFFI` singleton and **no CFFI symbols at all**, so scripts naming them fail to load in that export. `tools/grit_build.py` appends it to every web template build (`# HTML5 Fast never includes CFFI: libffi has no wasm target here.`).
+Every module is gated by an SCons variable `module_<name>_enabled` (default yes). `module_cffi_enabled=no` removes all CFFI sources from a build that opts out. Web template builds no longer pass that flag (`tools/grit_build.py` only strips host-only flags such as `cffi_libffi_path`), so the web wasm contains the CFFI classes, singleton, memory APIs and provider bridge.
 
 | Target | CFFI built? | How |
 |---|---|---|
 | macOS editor / native templates | yes | SDK libffi (`LIBS=ffi`) |
 | Linux editor / native templates | yes | distro libffi, or toolchain prefix archive |
 | Windows editor / native templates | yes | `cffi_libffi_path` → static libffi (`FFI_STATIC`, whole-archive) |
-| HTML5/WebGPU templates | **no** | `module_cffi_enabled=no` (also gated out by `can_build`) |
+| HTML5/WebGPU templates | yes | wasm FFI/type layer in `modules/cffi/web/`; same classes + singleton; JS provider bridge for function calls |
 | Android / iOS / visionOS / other | no | `can_build()` returns false |
 
-## 4. File map (53 paths)
+## 4. File map (57 paths)
 
-All paths under `modules/cffi/`. Order is grouped by role; the authoritative ordered list is [`0002-modules-cffi.layer`](0002-modules-cffi.layer). 5 single files + 17 `*.hpp`/`*.cpp` pairs (34) + 14 XML docs = 53.
+All paths under `modules/cffi/`. Order is grouped by role; the authoritative ordered list is [`0002-modules-cffi.layer`](0002-modules-cffi.layer). 5 single files + 17 `*.hpp`/`*.cpp` pairs (34) + 14 XML docs + the 4 web-runtime files = 57.
 
 | Path | Purpose |
 |---|---|
@@ -365,8 +412,12 @@ All paths under `modules/cffi/`. Order is grouped by role; the authoritative ord
 | `modules/cffi/doc_classes/CFFIType.xml`, `modules/cffi/doc_classes/CFFIArrayType.xml`, `modules/cffi/doc_classes/CFFIPointerType.xml`, `modules/cffi/doc_classes/CFFIStructType.xml` | Class reference for the type classes. |
 | `modules/cffi/doc_classes/CFFIPointer.xml`, `modules/cffi/doc_classes/CFFIOwnedValue.xml`, `modules/cffi/doc_classes/CFFISpan.xml`, `modules/cffi/doc_classes/CFFIOwnedArray.xml` | Class reference for the pointer/memory classes. |
 | `modules/cffi/doc_classes/StreamPeerCFFIPointer.xml` | Class reference for the stream peer. |
+| `modules/cffi/web/ffi.h` | Minimal libffi-compatible wasm32 type metadata (`ffi_type` globals, statuses, struct offsets, closure stubs). |
+| `modules/cffi/web/cffi_web_ffi.cpp` | Web implementations of the wasm32 type metadata and no-op native FFI entry points. |
+| `modules/cffi/web/cffi_web.cpp` | JavaScript provider bridge: helper install, library/function lookup, `ffi_call` dispatch, JS↔CFFI conversion, GDScript callbacks. |
+| `modules/cffi/web/cffi_web.h` | Web bridge declarations and the shared `CFFIWebCallableState` for `create_function`/`set_callable`. |
 
-Check the source counts: `grep -c . patches/0002-modules-cffi/0002-modules-cffi.layer` → 53; `grep -c '^diff --git' patches/0002-modules-cffi/0002-modules-cffi.patch` → 53.
+Check the source counts: `grep -c . patches/0002-modules-cffi/0002-modules-cffi.layer` → 57; `grep -c '^diff --git' patches/0002-modules-cffi/0002-modules-cffi.patch` → 57.
 ## 5. Safety and limits
 
 CFFI is an escape hatch: most failures are undefined behavior, not an error return.
@@ -379,7 +430,9 @@ CFFI is an escape hatch: most failures are undefined behavior, not an error retu
 - **Variadic:** `is_variadic` relaxes only the arity check; every argument still needs a declared type and a converted value (§2.4). Declare the full prototype.
 - **`CFFICallableFunction` lifetime:** keep it alive while native code holds the function pointer; calling a released closure from native code is UB.
 - **Array-type gotcha:** `CFFIArrayType.alloc_array(n)` allocates `n` elements **of the array type** (array-of-array); use the element type for a flat array.
-- **`CFFI.open` path semantics (implementation):** the string goes to `dlopen`/`LoadLibrary` as-is; a bare name without `.` gets `.dylib`/`.so`/`.dll` appended. There is **no `res://` handling** (verified: a `res://…` path reaches `dlopen` verbatim and returns null). Use `ProjectSettings.globalize_path()` for editor-time files; in exported games the library must be a real file reachable by the OS — it cannot live inside the PCK. The `CFFI.xml` text (and the `cffi_library_handle.hpp` comment it came from) promising `res://` support and "directory part ignored in built games" describes the original GDExtension, not this build.
+- **`CFFI.open` path semantics on native targets (implementation):** the string goes to `dlopen`/`LoadLibrary` as-is; a bare name without `.` gets `.dylib`/`.so`/`.dll` appended. There is **no `res://` handling** (verified: a `res://…` path reaches `dlopen` verbatim and returns null). Use `ProjectSettings.globalize_path()` for editor-time files; in exported games the library must be a real file reachable by the OS — it cannot live inside the PCK. The `CFFI.xml` text (and the `cffi_library_handle.hpp` comment it came from) promising `res://` support and "directory part ignored in built games" describes the original GDExtension, not this build. On web, `CFFI.open` looks up a registered JavaScript provider instead of calling `dlopen`.
+- **Web providers are app-supplied.** HTML5 builds have no dynamic loader or native system libraries. Shared GDScript that calls `CFFI.open("libSystem.B.dylib")` / `CFFI.open("AudioToolbox")` or makes callbacks still needs a JavaScript/wasm provider for every function it uses. Without one, the operation errors at runtime with the library/function name. There is no way to run the native .dylib/.so/.dll in the browser.
+- **Web number precision.** Provider arguments/returns are JavaScript numbers; integers beyond ±2^53 lose precision before conversion. Pointer arguments and return addresses are passed as integer wasm addresses and must be used with the provider `memory` helpers.
 - **`CFFI.get_pointer(String)`** points at internal UTF-32 data (`char32_t`-width elements), not UTF-8; pass a `String` directly to a `const char *` parameter instead, or use `null_terminated_utf8_buffer()`.
 - **Editor class help is not wired in yet** (§6.4(5), §7.6): the XML files exist but are not in the built editor's class reference, so editor help shows the CFFI classes with empty descriptions.
 
@@ -428,8 +481,8 @@ ClassDB signatures come from the C++ bindings, so rebuild before verifying a sur
 
 1. Update the matching `modules/cffi/doc_classes/*.xml` (one of 14): same names, types, defaults, getters/setters.
 2. Update this README's affected class table plus the totals line in §2.6 (98 methods = 77 explicit + 21 accessors; 17 properties; 14 classes).
-3. If a **class name** changes or a class is added/removed, update the textual name list in `platform/web/export/export_plugin.cpp` (`cffi_gdscript_names[]`, layer 0003) — the web refusal is a name scan, not a ClassDB query. That file's comment still points at the retired repo doc; retarget it to this README when layer 0003 is next regenerated.
-4. Keep the web invariant: `tools/grit_build.py` (layer 0007) must keep appending `module_cffi_enabled=no` for `platform == "web"`, and the refusal must stay reachable from `platform/web/export/export_plugin.cpp` (`has_valid_project_configuration()`, `export_project()`) and `modules/grit/editor/grit_export_plugin.cpp` (`prepare_export()`).
+3. The web runtime compiles the same C++ class sources against `web/ffi.h` and registers them from `register_types.cpp`; there is no separate web-only API list to maintain. New CFFI methods/classes get the same web registration and bindings automatically. A new class that has a meaningful web provider protocol still needs provider documentation in §2.7.
+4. Keep the web invariants: `modules/cffi/config.py` allows `web`; `SCsub` compiles `web/*.cpp` with the web include path; the HTML5 exporter/Grit no longer reject CFFI references; `tools/grit_build.py` (layer 0007) must **not** append `module_cffi_enabled=no`; and `platform/web/javascript_bridge_singleton.cpp` must keep returning GDScript callback results to JS (layer 0003). The web bridge must also stay registered in `register_types.cpp`.
 5. **To wire the docs into editor help** (currently missing): add to `modules/cffi/config.py`, then rebuild:
 
    ```python
@@ -528,64 +581,74 @@ tables agree with the dump apart from formatting (`static` prefix, `true`/`false
 `get_function_at(existing_function, …)` invokes the same address. `CFFI.open("res://…")` fails (§5).
 `CFFI.new()` and `CFFIType.new()` produce the parse errors quoted in §5.
 
-### 7.4 HTML5 export refusal (cross-layer; implemented by 0003, invoked first by 0001)
+### 7.4 Web CFFI runtime (layers 0002 + 0003 + 0007)
 
-Owners: implementation + message in `platform/web/export/export_plugin.cpp` (layer
-`0003-web-html5-fast-export`), declaration in `platform/web/export/export_plugin.h`; the Grit
-export plugin `modules/grit/editor/grit_export_plugin.cpp` (layer `0001-modules-grit`) calls it
-first for the `HTML5 Fast` platform. Checked on the installed editor with a scratch project
-(`/tmp/cffi-refusal-check`, one `res://` script containing `CFFI.find_type("int")`) and an
-`HTML5 Fast` preset:
+The HTML5 Fast template now contains the same CFFI runtime as the native targets. The web-specific
+implementation lives in `modules/cffi/web/`:
+
+- `ffi.h` / `cffi_web_ffi.cpp` provide wasm32 `ffi_type` metadata, struct layout, and stub native
+  call/closure primitives;
+- `cffi_web.cpp` installs the JavaScript provider bridge, converts CFFI values to/from JavaScript,
+  dispatches provider-backed `CFFI.open`/`get_function`/`get_global` lookups, and builds
+  `CFFI.create_function` callbacks through `JavaScriptBridge.create_callback`;
+- the real `modules/cffi/*.cpp` classes are compiled unchanged against that layer, so the 14
+  ClassDB classes, the `CFFI` singleton, and all method/property bindings match the native build.
+
+The old refusal is removed end to end: `platform/web/export/export_plugin.{cpp,h}` no longer has
+`get_gdscript_cffi_usage_error()` (layer 0003), `GritExportPlugin::prepare_export()` no longer
+runs it (layer 0001), and `tools/grit_build.py` no longer appends `module_cffi_enabled=no`
+(layer 0007). HTML5 builds therefore compile and pack shared GDScript that references
+CFFI. No source-file exclusion is required.
+
+Verified on a WebGPU web template built with `module_cffi_enabled=yes` and loaded in headless
+Chrome (`navigator.gpu` available), with a packed GDScript test covering:
+
+- the `CFFI` singleton and all 14 classes present; `int32_t` size 4, wasm32 pointer size 4,
+  struct size/offset, and `CFFI.memcpy` on owned values;
+- JavaScript providers registered via `globalThis.__godot_cffi_web__.registerLibrary(...)`:
+  integer/pointer arguments, pointer returns, memory reads/writes, string arguments, provider
+  exception propagation, method `this` binding, `CFFI.get_global()` via `getGlobalAddress()`,
+  and provider function wrapping via `CFFI.get_function_at()`;
+- `CFFI.create_function()` callbacks (through a provider, with pointer arguments, and via direct
+  `invokev`), `set_callable()` updates, and the JavaScriptBridge callback return propagation fix
+  in layer 0003 that makes these synchronous.
+
+The test ended with `CFFI_WEB_TEST_PASS`. This verifies the runtime on the generic web template
+path, which uses the same SCons module wiring as Grit-built Fast templates now that layer 0007 no
+longer disables the module. The editor build (including the Grit/export-plugin changes) also
+compile-checked successfully; a full Grit per-project template export was not re-run in this
+verification because the local toolchain engine tree is still on an older base.
+
+### 7.5 Web template contains CFFI symbols
+
+`modules/cffi/config.py` allows `web` and the web bridge does not link libffi. The classes are
+present in the wasm:
 
 ```sh
-~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot --headless \
-  --path /tmp/cffi-refusal-check --export-release "Web" /tmp/cffi-out/index.html
+strings -a bin/godot.web.template_release.wasm32.nothreads.wasm | grep -c CFFILibraryHandle  # > 0
+unzip -p web_fast.zip godot.wasm > /tmp/godot.wasm && strings -a /tmp/godot.wasm | grep -c CFFI  # > 0
 ```
 
-Observed: exit code **1**, no `/tmp/cffi-out/index.html` or `.pck` written, output:
-
-```
-ERROR: CFFI is not available in HTML5 exports: the web templates are built without the CFFI module, so a project whose GDScript uses CFFI cannot run in the exported game.
-CFFI is used in: res://scripts/uses_cffi.gd:5
-Remove the CFFI usage from the project's GDScript or export for a native platform instead.
-   at: prepare_export (modules/grit/editor/grit_export_plugin.cpp:977)
-ERROR: Project export for preset "Web" failed.
-```
-
-The scan is textual over every `.gd` under `res://` (comments and string literals skipped); a
-feature-gated CFFI branch still blocks the export. The web platform also reports it via
-`has_valid_project_configuration()` (export dialog) and refuses again inside `export_project()`
-for command-line/scripted exports.
-
-### 7.5 Web template has no CFFI symbols
-
-`module_cffi_enabled=no` is effective in the artifacts:
-
-```sh
-strings -a /tmp/godot48-patched/bin/godot.web.template_release.wasm32.nothreads.wasm | grep -c CFFI  # 0
-unzip -p web_fast.zip godot.wasm > /tmp/godot.wasm && strings -a /tmp/godot.wasm | grep -c CFFI  # 0
-strings -a ~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot | grep -c CFFISpan             # >0 (native editor has it)
-```
+Native semantics remain as before for the desktop editor. Browser native dynamic libraries are not
+available; provider functions/globals and callbacks are the web replacement (§2.7).
 
 ### 7.6 Known doc/code discrepancies (trust the code)
 
 1. **Editor class help is not compiled in.** `config.py` has no `get_doc_classes()`/`get_doc_path()`, so the XMLs are not part of `editor/doc/doc_data_compressed.gen.h`. Evidence: `/tmp/godot48-patched/editor/doc/doc_data_class_path.gen.h` has no `cffi` entries (279 entries, none CFFI), and `Godot --headless --doctool /tmp/doctool-out` regenerates `CFFI*.xml` with `api_type="core"` and **empty descriptions**. Fix recipe: §6.4(5). The old API-additions doc's claim that the reference "ships as in-editor help" is wrong for this build.
-2. **`CFFI.open` and `res://`** — the XML/header text promises `res://` support and executable-path search; the implementation passes the string to `dlopen`/`LoadLibrary` (plus platform suffix), so only real filesystem paths/bare names work.
+2. **`CFFI.open` and `res://` on native targets** — the XML/header text promises `res://` support and executable-path search; the native implementation passes the string to `dlopen`/`LoadLibrary` (plus platform suffix), so only real filesystem paths/bare names work. On web, `CFFI.open` uses the provider registry instead (§2.7).
 3. **The old doc's `get_function` example** passed an owned pointer object as the `double` argument; corrected in §2.6.
 4. **Multi-word builtin aliases are unreachable** from GDScript (the parser reads one identifier word) even though `setup_builtin_types()` registers them. The engine-tree narrative docs shipped by layer 0007 (`docs/type-strings.md`) list `unsigned int`, `long long`, `long double`, `complex *` as usable and mention passing a `Dictionary` "where a type is accepted"; both overstate the implementation — fix belongs to 0007 if those docs are kept.
 
 ## 8. Related layers and contracts
 
-- **Layer 0003** owns the HTML5 refusal: `platform/web/export/export_plugin.cpp`
-  (`EditorExportPlatformWeb::get_gdscript_cffi_usage_error()`, the `cffi_gdscript_names[]` list of
-  the 14 names, the `res://` `.gd` scan and its cache, the calls from
-  `has_valid_project_configuration()` and `export_project()`) and the declaration in
-  `platform/web/export/export_plugin.h`.
-- **Layer 0001** owns `modules/grit/editor/grit_export_plugin.cpp`, which calls the same function
-  from `GritExportPlugin::prepare_export()` for `HTML5 Fast` before `ensure_engine()` and the
-  template build, and includes the web export headers from 0003.
-- **Layer 0007** owns the build driver: `tools/grit_build.py` appends `module_cffi_enabled=no` to
-  web builds and passes `cffi_libffi_path` for Windows/Linux native builds; it also ships the
+- **Layer 0003** owns the web-platform side of the runtime: the removed HTML5 CFFI refusal and the
+  `platform/web/javascript_bridge_singleton.cpp` callback return-value fix used by web
+  `CFFI.create_function` callbacks.
+- **Layer 0001** owns `modules/grit/editor/grit_export_plugin.cpp`; its `prepare_export()` no
+  longer refuses `HTML5 Fast` projects that contain CFFI references.
+- **Layer 0007** owns the build driver: `tools/grit_build.py` passes `cffi_libffi_path` for
+  Windows/Linux native builds but leaves `module_cffi_enabled` at its default for web builds; it
+  also ships the
   engine-tree narrative CFFI docs (`docs/cffi.md`, `types.md`, `pointer.md`, `span.md`,
   `stream-peer.md`, `callable-function.md`, `function.md`, `library-handle.md`,
   `type-strings.md`, `examples.md` — see §7.6(4)).
@@ -594,6 +657,6 @@ strings -a ~/Applications/Godot_4.8_unofficial.app/Contents/MacOS/Godot | grep -
   `doc/classes/{Viewport,RenderingServer,ProjectSettings,WorkerThreadPool}.xml` edits. No CFFI
   hook lives there; the CFFI class reference lives solely in this layer's `doc_classes/`.
 - **Invariants:** `modules/cffi/config.py` platform gate + `register_types.cpp` class list +
-  `platform/web/export/export_plugin.cpp` name list + `tools/grit_build.py`'s
-  `module_cffi_enabled=no` + this README's inventory must stay in sync. **No other layer adds
+  `modules/cffi/web/` runtime + `tools/grit_build.py`'s web flags + the JavaScriptBridge callback
+  return propagation fix + this README's inventory must stay in sync. **No other layer adds
   GDScript API**; `CFFI` is the only new engine singleton.

@@ -6198,10 +6198,10 @@ index 00000000000..e87f760a74f
 +    ]
 diff --git a/modules/grit/editor/grit_export_plugin.cpp b/modules/grit/editor/grit_export_plugin.cpp
 new file mode 100644
-index 00000000000..35e0b5dbd49
+index 00000000000..061889b5e1a
 --- /dev/null
 +++ b/modules/grit/editor/grit_export_plugin.cpp
-@@ -0,0 +1,1198 @@
+@@ -0,0 +1,1186 @@
 +#include "grit_export_plugin.h"
 +
 +#include "grit_project_compiler.h"
@@ -7202,19 +7202,6 @@ index 00000000000..35e0b5dbd49
 +		_apply_default_bundle_identifier(platform_preset);
 +	}
 +
-+	// HTML5 fails fast on CFFI: the web template is built without the CFFI module, so
-+	// a project whose GDScript uses it cannot run when exported. This runs before
-+	// ensure_engine() and the template build (the expensive parts), and before the
-+	// Grit code generator would have to deal with CFFI's native-only bindings.
-+	const bool web_target = platform_preset.is_valid() && platform_preset->get_platform().is_valid() && platform_preset->get_platform()->get_name() == "HTML5 Fast";
-+	if (web_target) {
-+		const String cffi_usage_error = EditorExportPlatformWeb::get_gdscript_cffi_usage_error(true);
-+		if (!cffi_usage_error.is_empty()) {
-+			ERR_PRINT(cffi_usage_error);
-+			return ERR_UNCONFIGURED;
-+		}
-+	}
-+
 +	// The source is fetched now, not when the window opened: this is the point where
 +	// a build is actually going to happen, so a progress dialog belongs here.
 +	String engine_error;
@@ -7256,6 +7243,7 @@ index 00000000000..35e0b5dbd49
 +	}
 +
 +	// HTML5 is cross-compiled by Emscripten on every host, so it is exempt.
++	const bool web_target = platform_preset.is_valid() && platform_preset->get_platform().is_valid() && platform_preset->get_platform()->get_name() == "HTML5 Fast";
 +	if (web_target) {
 +		// The HTML5 Fast template is built with the WebGPU driver and runs Forward+;
 +		// there is no WebGL web backend. Validate before the template build, which is

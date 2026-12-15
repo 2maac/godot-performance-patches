@@ -99,7 +99,7 @@ encryption keys** — encrypted exports must go through the editor path.
    `linuxbsd`/`windows` (GCC, not LLVM) and `full` on a Zig-based Linux toolchain.
 2. Applies platform flags from `bin/grit/build_env.json` (`scons_args`, `path_add`, `engine_id`).
    **web** strips host flags (`vulkan`, `use_mingw`, `cffi_libffi_path`, `accesskit`, `d3d12`,
-   `winrt`, `angle`) and adds `module_cffi_enabled=no`, `threads=yes|no`, `webgpu=yes opengl3=no`
+   `winrt`, `angle`) and adds `threads=yes|no`, `webgpu=yes opengl3=no`
    (unless the preset overrides), `forward_mobile_renderer=no` and, when threaded,
    `maximum_memory=<MiB>`. **linuxbsd** uses the bundled GCC 11 (`CC=`, `CXX=`, `gcc/bin` on
    `PATH`) or bundled clang/Zig (`use_static_cpp=no`), plus `cffi_libffi_path=`, `use_volk=yes`.
@@ -215,7 +215,7 @@ preset opts in, `optimize=speed` for `test_project`'s `grit/optimize="Speed"`, L
 "$TOOLCHAIN/python/bin/python3" -m SCons cache_path="$TOOLCHAIN/scons-cache" cache_debug=no \
   platform=web target=template_release arch=wasm32 \
   build_profile="<generated>/build_profile.json" grit_generated="<generated>" -j10 \
-  webgpu=yes opengl3=no forward_mobile_renderer=no module_cffi_enabled=no \
+  webgpu=yes opengl3=no forward_mobile_renderer=no \
   threads=no lto=none optimize=speed
 ```
 

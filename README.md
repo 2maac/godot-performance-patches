@@ -11,7 +11,7 @@ in full; every binary can be rebuilt from them with the instructions below.
 ## Features
 
 - **Godot 4.8 Engine Patches** — the stack carries our changes as ordered patches on upstream Godot 4.8-stable (`6b1d9928daa`, [`patches/upstream.lock`](patches/upstream.lock)); each layer is a folder with its diff, path list and technical README in [`patches/`](patches/).
-- **CFFI Module** — native FFI from GDScript (14 classes, one engine singleton) for editor and native templates; not built into web templates, and the HTML5 exporter refuses projects whose scripts reference it ([0002-modules-cffi](patches/0002-modules-cffi/README.md)).
+- **CFFI Module** — FFI from GDScript (14 classes, one engine singleton) for the editor and native templates, plus an API-compatible web runtime in HTML5 templates: the same classes/singleton are present, memory operations run on wasm linear memory, and native functions are provided through a JavaScript provider bridge ([0002-modules-cffi](patches/0002-modules-cffi/README.md)).
 - **Grit GDScript Compiler** — AOT GDScript→C++ compiler, editor plugin and export wiring used by every Fast export template ([0001-modules-grit](patches/0001-modules-grit/README.md)).
 - **WebGPU Forward+** — the web backend runs Godot's Forward+ renderer on WebGPU only, with no WebGL 2 / Forward Mobile web path ([0003-web-html5-fast-export](patches/0003-web-html5-fast-export/README.md), [0004-webgpu-driver](patches/0004-webgpu-driver/README.md)).
 - **Async Pipelines** — WebGPU compiles render and compute pipelines asynchronously by default. Rendering uses the ubershader while a specialized pipeline compiles. Compute falls back to synchronous creation if the pipeline is needed immediately ([0004-webgpu-driver](patches/0004-webgpu-driver/README.md)).
