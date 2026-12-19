@@ -47,10 +47,10 @@ index d123f312396..d8b639d0b28 100644
  	/*****************/
 diff --git a/drivers/webgpu/README.md b/drivers/webgpu/README.md
 new file mode 100644
-index 00000000000..24c02bb2792
+index 00000000000..c4e975505f4
 --- /dev/null
 +++ b/drivers/webgpu/README.md
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,151 @@
 +# WebGPU Rendering Driver for Godot 4.6
 +
 +A `RenderingDeviceDriver` / `RenderingContextDriver` implementation targeting
@@ -113,6 +113,17 @@ index 00000000000..24c02bb2792
 +fixups (depth image flags, position Y negation, point size stripping) are
 +applied. Tint is compiled as a thirdparty C++20 library via a thin wrapper
 +(`tint_wrapper.cpp`) that isolates its C++20 headers from the Godot build.
++
++Many engine built-in shaders are converted ahead of time by
++`wgsl_precompile.py` and embedded in the web template as a hash-indexed table.
++At startup the driver checks that table, then a persistent disk cache, before
++falling back to runtime Tint (mostly project material scene shaders). Built-in
++entries are generated with specialization constants preserved as WGSL
++`@id(N) override` declarations. Pipeline creation passes specialization values
++as WebGPU pipeline constants and reuses one shader module, instead of patching
++SPIR-V and re-running Tint for every pipeline. Runtime-translated SPIR-V uses
++the same override-first path, with Tint/override risk scans and a frozen-default
++fallback. See `webgpu/notes/precompile_specialized_to_wgsl.md`.
 +
 +### Barrier No-ops
 +WebGPU tracks resource hazards automatically. All barrier/sync commands are
@@ -2052,10 +2063,10 @@ index 00000000000..e1ca81df522
 +#endif // WEBGPU_ENABLED
 diff --git a/drivers/webgpu/rendering_device_driver_webgpu.cpp b/drivers/webgpu/rendering_device_driver_webgpu.cpp
 new file mode 100644
-index 00000000000..ac4b86c2a90
+index 00000000000..cc5a732495a
 --- /dev/null
 +++ b/drivers/webgpu/rendering_device_driver_webgpu.cpp
-@@ -0,0 +1,11879 @@
+@@ -0,0 +1,11922 @@
 +/**************************************************************************/
 +/*  rendering_device_driver_webgpu.cpp                                    */
 +/**************************************************************************/
@@ -2396,6 +2407,10 @@ index 00000000000..ac4b86c2a90
 +// Uses a 64-bit key (two MurmurHash3 passes with different seeds) to avoid
 +// birthday-paradox collisions that a 32-bit hash would risk at ~1k entries.
 +static HashMap<uint64_t, String> _spv_to_wgsl_cache;
++// Whether the cached WGSL was generated with specialization constants preserved
++// as WGSL `@id(N) override` declarations (and can therefore use WebGPU pipeline
++// constants instead of per-specialization SPIR-V patching + Tint).
++static HashMap<uint64_t, bool> _spv_to_wgsl_override_safe;
 +
 +// Per-frame debug counters for MSAA black-frame investigation.
 +static uint32_t _dbg_passes = 0;
@@ -2466,10 +2481,12 @@ index 00000000000..ac4b86c2a90
 +}
 +
 +// Run SPIR-V preprocessing passes and translate to WGSL via Tint.
++// When override-safe, keeps specialization constants as WGSL overrides so the
++// caller can use pipeline constants and skip per-specialization translation.
 +// Returns a malloc'd null-terminated WGSL string, or nullptr on failure.
-+static char *_translate_spirv_to_wgsl(const uint8_t *p_spv_ptr, int p_spv_size) {
++static char *_translate_spirv_to_wgsl(const uint8_t *p_spv_ptr, int p_spv_size, bool *r_override_safe = nullptr) {
 +	String error;
-+	char *out = webgpu_spirv_to_wgsl(p_spv_ptr, p_spv_size, &error);
++	char *out = webgpu_spirv_to_wgsl_with_overrides(p_spv_ptr, p_spv_size, r_override_safe, &error);
 +	if (!out) {
 +		error = error.replace("\n", " | ");
 +		if (error.length() > 1500) {
@@ -2535,7 +2552,7 @@ index 00000000000..ac4b86c2a90
 +	return out;
 +}
 +
-+static char *_spv_to_wgsl_cached(const uint8_t *p_spv_ptr, int p_spv_size) {
++static char *_spv_to_wgsl_cached(const uint8_t *p_spv_ptr, int p_spv_size, bool *r_override_safe = nullptr) {
 +	uint32_t hash_lo = hash_murmur3_buffer(p_spv_ptr, p_spv_size);
 +	uint32_t hash_hi = hash_murmur3_buffer(p_spv_ptr, p_spv_size, 0x9E3779B9);
 +	uint64_t spv_hash = ((uint64_t)hash_hi << 32) | hash_lo;
@@ -2544,6 +2561,10 @@ index 00000000000..ac4b86c2a90
 +	const String *cached = _spv_to_wgsl_cache.getptr(spv_hash);
 +	if (cached) {
 +		_spv_to_wgsl_cache_hits++;
++		if (r_override_safe) {
++			const bool *safe = _spv_to_wgsl_override_safe.getptr(spv_hash);
++			*r_override_safe = safe ? *safe : false;
++		}
 +		CharString cs = cached->utf8();
 +		size_t len = (size_t)cs.length() + 1;
 +		char *out = (char *)malloc(len);
@@ -2556,6 +2577,8 @@ index 00000000000..ac4b86c2a90
 +	const char *precompiled = _lookup_precompiled_wgsl(spv_hash);
 +	if (precompiled) {
 +		_spv_to_wgsl_precompiled_hits++;
++		const bool override_safe = strstr(precompiled, "WGSL_OVERRIDE_SAFE") != nullptr || strstr(precompiled, "@id(") != nullptr;
++		_spv_to_wgsl_override_safe[spv_hash] = override_safe;
 +		WEBGPU_DIAG({
 +			if ($0 <= 5 || ($0 % 50) === 0) {
 +				console.log('[SHADER] Precompiled WGSL hit #' + $0);
@@ -2566,6 +2589,9 @@ index 00000000000..ac4b86c2a90
 +		if (!out) return nullptr;
 +		memcpy(out, precompiled, len);
 +		_spv_to_wgsl_cache[spv_hash] = String(precompiled);
++		if (r_override_safe) {
++			*r_override_safe = override_safe;
++		}
 +		return out;
 +	}
 +
@@ -2577,6 +2603,11 @@ index 00000000000..ac4b86c2a90
 +		if (!wgsl.is_empty()) {
 +			_spv_to_wgsl_disk_hits++;
 +			_spv_to_wgsl_cache[spv_hash] = wgsl;
++			const bool override_safe = wgsl.find("WGSL_OVERRIDE_SAFE") != -1 || wgsl.find("@id(") != -1;
++			_spv_to_wgsl_override_safe[spv_hash] = override_safe;
++			if (r_override_safe) {
++				*r_override_safe = override_safe;
++			}
 +			return _malloc_wgsl(wgsl.utf8());
 +		}
 +	}
@@ -2585,18 +2616,28 @@ index 00000000000..ac4b86c2a90
 +	_spv_to_wgsl_cache_misses++;
 +
 +	const double tint_start = emscripten_get_now();
-+	char *wgsl_str = _translate_spirv_to_wgsl(p_spv_ptr, p_spv_size);
++	bool override_safe = false;
++	char *wgsl_str = _translate_spirv_to_wgsl(p_spv_ptr, p_spv_size, &override_safe);
 +	const double tint_ms = emscripten_get_now() - tint_start;
 +	_creation_stats.tint_ms += tint_ms;
 +	_frame_tint_ms += tint_ms;
 +	webgpu_console_print(vformat("WebGPU: Tint translated SPIR-V %016x (%d bytes) in %.1f ms", spv_hash, p_spv_size, tint_ms));
 +
 +	if (wgsl_str) {
-+		_spv_to_wgsl_cache[spv_hash] = String(wgsl_str);
++		String cached_wgsl(wgsl_str);
++		if (override_safe && cached_wgsl.find("WGSL_OVERRIDE_SAFE") == -1) {
++			cached_wgsl = "// WGSL_OVERRIDE_SAFE\n" + cached_wgsl;
++		}
++		_spv_to_wgsl_cache[spv_hash] = cached_wgsl;
++		_spv_to_wgsl_override_safe[spv_hash] = override_safe;
++		if (r_override_safe) {
++			*r_override_safe = override_safe;
++		}
 +		if (!disk_path.is_empty()) {
 +			Ref<FileAccess> f = FileAccess::open(disk_path, FileAccess::WRITE);
 +			if (f.is_valid()) {
-+				f->store_buffer((const uint8_t *)wgsl_str, strlen(wgsl_str));
++				CharString cached_cs = cached_wgsl.utf8();
++				f->store_buffer((const uint8_t *)cached_cs.get_data(), cached_cs.length());
 +			}
 +		}
 +	}
@@ -6530,6 +6571,11 @@ index 00000000000..ac4b86c2a90
 +
 +	// --- Create one WGPUShaderModule per stage ---
 +	bool detected_override_declarations = false;
++	// True when every SPIR-V stage was translated with override-safe WGSL.
++	// Together with the raw-WGSL complete flag this decides whether pipelines
++	// may pass specialization values as WebGPU pipeline constants.
++	bool all_spirv_stages_override_safe = true;
++	bool had_spirv_stage = false;
 +	// True when this container carries hand-written raw WGSL (single-stage compute,
 +	// see RenderingDevice::shader_create_from_wgsl). Gates the raw-only sample-type
 +	// inference below; SPIR-V/Tint stages must keep byte-identical BGL entries.
@@ -6574,7 +6620,14 @@ index 00000000000..ac4b86c2a90
 +		// process-lifetime cache before invoking Tint (see helper definition).
 +		// Hand-written WGSL compute stages carry their WGSL; SPIR-V stages go
 +		// through the cache and Tint.
-+		char *wgsl_str = !container_wgsl.is_empty() ? _malloc_wgsl(container_wgsl) : _spv_to_wgsl_cached(spv_bytes.ptr(), (int)spv_bytes.size());
++		bool stage_override_safe = false;
++		char *wgsl_str = !container_wgsl.is_empty() ? _malloc_wgsl(container_wgsl) : _spv_to_wgsl_cached(spv_bytes.ptr(), (int)spv_bytes.size(), &stage_override_safe);
++		if (!raw_wgsl) {
++			had_spirv_stage = true;
++			if (!stage_override_safe) {
++				all_spirv_stages_override_safe = false;
++			}
++		}
 +
 +		if (wgsl_str == nullptr) {
 +			error_text = vformat("WebGPU: SPIR-V→WGSL conversion failed for stage %d.", (int)s.shader_stage);
@@ -7539,13 +7592,14 @@ index 00000000000..ac4b86c2a90
 +		}
 +	}
 +
-+	// The container is authoritative: a specialization-complete bake means every
-+	// spec constant is either an @id(N) override (values passed as WebGPU pipeline
-+	// constants) or provably unused, so the legacy patched-SPIR-V re-translation
-+	// must not run at all. Text detection alone would still take the legacy path
-+	// for shaders whose (unused) constants Tint dropped from the WGSL, which is
-+	// what made baked builds re-run Tint for every distinct pipeline.
-+	shader->has_override_declarations = wg_container->has_complete_specialization();
++	// Use the pipeline-constants path when either a baked/raw-WGSL container is
++	// specialization-complete, or every SPIR-V stage was translated with
++	// override-safe WGSL. In the latter case all used specialization constants
++	// are emitted as @id(N) overrides (or provably unused), so pipeline creation
++	// can pass them as WebGPU constants and reuse the base modules instead of
++	// patching SPIR-V and re-running Tint per specialization.
++	const bool container_complete = wg_container->has_complete_specialization();
++	shader->has_override_declarations = container_complete || (had_spirv_stage && all_spirv_stages_override_safe);
 +	if (shader->has_override_declarations) {
 +		webgpu_console_print(vformat("WebGPU: shader '%s' has %s; pipeline constants are used for specialization.", shader->name, detected_override_declarations ? "WGSL override declarations" : "no specialization constants"));
 +	}
@@ -19216,10 +19270,10 @@ index 00000000000..30329163699
 +} // namespace spirv_preprocess
 diff --git a/drivers/webgpu/spirv_to_wgsl.cpp b/drivers/webgpu/spirv_to_wgsl.cpp
 new file mode 100644
-index 00000000000..c119d06b2f9
+index 00000000000..967a5d0fd93
 --- /dev/null
 +++ b/drivers/webgpu/spirv_to_wgsl.cpp
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,141 @@
 +/**************************************************************************/
 +/*  spirv_to_wgsl.cpp                                                     */
 +/**************************************************************************/
@@ -19301,12 +19355,72 @@ index 00000000000..c119d06b2f9
 +	spv = spirv_preprocess::prepare_for_tint(spv);
 +	return webgpu_spirv_to_wgsl_prepared(spv.ptr(), (int)spv.size(), r_error);
 +}
++
++char *webgpu_spirv_to_wgsl_with_overrides(const uint8_t *p_spv, int p_size, bool *r_override_safe, String *r_error) {
++	if (r_override_safe) {
++		*r_override_safe = false;
++	}
++	if (p_size < 20 || (p_size % 4) != 0) {
++		if (r_error) {
++			*r_error = "invalid SPIR-V size";
++		}
++		return nullptr;
++	}
++
++	Vector<uint8_t> raw;
++	raw.resize(p_size);
++	memcpy(raw.ptrw(), p_spv, p_size);
++
++	// Nothing to specialize: keep the normal path. The shader is still safe to
++	// route through the pipeline-constants path because no constant values are
++	// required.
++	if (!spirv_preprocess::has_spec_constants(raw)) {
++		char *out = webgpu_spirv_to_wgsl(p_spv, p_size, r_error);
++		if (out && r_override_safe) {
++			*r_override_safe = true;
++		}
++		return out;
++	}
++
++	// Preserve SpecId decorations so Tint emits WGSL `@id(N) override`
++	// declarations. The override lowering only handles a subset of SPIR-V
++	// shapes; run the same risk scans the build-time CLI uses and fall back to
++	// the frozen path when anything is unsupported.
++	Vector<uint8_t> prepared = spirv_preprocess::prepare_for_tint(raw, false);
++	if (!spirv_preprocess::has_spec_constants(prepared)) {
++		char *out = webgpu_spirv_to_wgsl_prepared(prepared.ptr(), (int)prepared.size(), r_error);
++		if (out && r_override_safe) {
++			*r_override_safe = true;
++		}
++		return out;
++	}
++
++	String risk;
++	if (spirv_preprocess::scan_tint_risks(prepared, risk) || spirv_preprocess::scan_override_risks(prepared, risk)) {
++		char *out = webgpu_spirv_to_wgsl(p_spv, p_size, r_error);
++		if (out && r_override_safe) {
++			*r_override_safe = false;
++		}
++		return out;
++	}
++
++	char *out = webgpu_spirv_to_wgsl_prepared(prepared.ptr(), (int)prepared.size(), r_error);
++	if (out) {
++		if (r_override_safe) {
++			*r_override_safe = true;
++		}
++		return out;
++	}
++
++	// Tint could not lower the overrides. Retry the normal frozen path.
++	return webgpu_spirv_to_wgsl(p_spv, p_size, r_error);
++}
 diff --git a/drivers/webgpu/spirv_to_wgsl.h b/drivers/webgpu/spirv_to_wgsl.h
 new file mode 100644
-index 00000000000..0615e2ce487
+index 00000000000..d96c7472751
 --- /dev/null
 +++ b/drivers/webgpu/spirv_to_wgsl.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,55 @@
 +/**************************************************************************/
 +/*  spirv_to_wgsl.h                                                       */
 +/**************************************************************************/
@@ -19348,6 +19462,15 @@ index 00000000000..0615e2ce487
 +// Returns a malloc'd null-terminated string (caller frees), or nullptr with
 +// r_error set.
 +char *webgpu_spirv_to_wgsl(const uint8_t *p_spv, int p_size, String *r_error);
++
++// Like webgpu_spirv_to_wgsl(), but when specialization constants can be lowered
++// to WGSL `@id(N) override` declarations safely, keeps them as overrides and
++// reports *r_override_safe = true. The caller can then pass specialization
++// values as WebGPU pipeline constants and reuse one shader module for every
++// specialization, instead of patching SPIR-V and re-running Tint per pipeline.
++// When a construct is not safe to lower as an override, retries with frozen
++// defaults and reports *r_override_safe = false.
++char *webgpu_spirv_to_wgsl_with_overrides(const uint8_t *p_spv, int p_size, bool *r_override_safe, String *r_error);
 +
 +// Same, but the caller has already run spirv_preprocess::prepare_for_tint() on the
 +// module (lets the bake scan the preprocessed form before handing it to Tint,
@@ -21843,10 +21966,10 @@ index 00000000000..2f6d80eaea6
 +} // namespace WgslCacheBlob
 diff --git a/drivers/webgpu/wgsl_precompile.py b/drivers/webgpu/wgsl_precompile.py
 new file mode 100644
-index 00000000000..8bca09294d5
+index 00000000000..20eb196182f
 --- /dev/null
 +++ b/drivers/webgpu/wgsl_precompile.py
-@@ -0,0 +1,939 @@
+@@ -0,0 +1,1121 @@
 +"""
 +Build-time SPIR-V → WGSL precompilation for WebGPU ubershaders.
 +
@@ -22090,12 +22213,15 @@ index 00000000000..8bca09294d5
 +# Volumetric fog shader defines (fog.cpp:218-226).
 +GENERAL_DEFINES_FOG = (
 +    "#define SAMPLERS_BINDING_FIRST_INDEX 3\n"
++    "\n#define VOXEL_GI_PER_INSTANCE_BINDINGS\n"
 +)
 +
 +# Volumetric fog process shader defines (fog.cpp:303-323).
 +GENERAL_DEFINES_FOG_PROCESS = (
 +    "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n"
-+    "\n#define MAX_SKY_LOD 5.0\n"
++    "\n#define MAX_SKY_LOD 7.0\n"
++    "\n#define USE_RADIANCE_OCTMAP_ARRAY \n"
++    "#define VOXEL_GI_PER_INSTANCE_BINDINGS\n"
 +)
 +
 +# Voxel GI defines (gi.cpp:3445-3457).
@@ -22103,16 +22229,29 @@ index 00000000000..8bca09294d5
 +    "\n#define MAX_LIGHTS 32\n"
 +)
 +
-+# SDFGI defines (gi.cpp).
++# GI shader defines (gi.cpp:4580-4595). WebGPU has no texture binding arrays,
++# so VoxelGI instances use per-instance bindings; SDFGI operates on 6^3 probes.
++GENERAL_DEFINES_GI = (
++    "\n#define SDFGI_OCT_SIZE 6\n"
++    "\n#define VOXEL_GI_PER_INSTANCE_BINDINGS\n"
++)
++
++# SDFGI defines (gi.cpp:4470-4531). WebGPU lacks 32-bit image atomics, so
++# SDFGI uses the facing storage buffer, occlusion SSBO, and light-float paths.
 +GENERAL_DEFINES_SDFGI_PREPROCESS = (
-+    "\n#define OCCLUSION_SIZE 4\n"
++    "\n#define OCCLUSION_SIZE 8\n"
++    "\n#define SDFGI_FACING_BUFFER\n"
++    "\n#define SDFGI_OCCLUSION_SSBO\n"
 +)
 +GENERAL_DEFINES_SDFGI_DIRECT_LIGHT = (
-+    "\n#define OCT_SIZE 5\n"
++    "\n#define OCT_SIZE 6\n"
++    "\n#define SDFGI_LIGHT_FLOAT\n"
 +)
 +GENERAL_DEFINES_SDFGI_INTEGRATE = (
-+    "\n#define OCT_SIZE 5\n"
++    "\n#define OCT_SIZE 6\n"
 +    "\n#define SH_SIZE 16\n"
++    "\n#define SDFGI_LIGHT_FLOAT\n"
++    "\n#define USE_RADIANCE_OCTMAP_ARRAY\n"
 +)
 +GENERAL_DEFINES_SDFGI_DEBUG = (
 +    "\n#define OCT_SIZE 5\n"
@@ -22145,24 +22284,34 @@ index 00000000000..8bca09294d5
 +    ("servers/rendering/renderer_rd/shaders/canvas_occlusion.glsl",
 +     GENERAL_DEFINES_NONE, [
 +        ("default", "", [VERT, FRAG]),
++        ("shadow", "\n#define MODE_SHADOW\n", [VERT, FRAG]),
++        ("positional", "\n#define MODE_SHADOW\n#define POSITIONAL_SHADOW\n", [VERT, FRAG]),
 +    ]),
 +
 +    # ── Canvas SDF ──────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/canvas_sdf.glsl",
 +     GENERAL_DEFINES_NONE, [
-+        ("default", "", [COMP]),
++        ("load", "\n#define MODE_LOAD\n", [COMP]),
++        ("load_shrink", "\n#define MODE_LOAD_SHRINK\n", [COMP]),
++        ("process", "\n#define MODE_PROCESS\n", [COMP]),
++        ("process_optimized", "\n#define MODE_PROCESS_OPTIMIZED\n", [COMP]),
++        ("store", "\n#define MODE_STORE\n", [COMP]),
++        ("store_shrink", "\n#define MODE_STORE_SHRINK\n", [COMP]),
 +    ]),
 +
 +    # ── Blit ────────────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/blit.glsl",
 +     GENERAL_DEFINES_NONE, [
 +        ("default", "", [VERT, FRAG]),
++        ("layer", "\n#define USE_LAYER\n", [VERT, FRAG]),
++        ("lens", "\n#define USE_LAYER\n#define APPLY_LENS_DISTORTION\n", [VERT, FRAG]),
 +    ]),
 +
 +    # ── Skeleton ────────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/skeleton.glsl",
 +     GENERAL_DEFINES_NONE, [
 +        ("default", "", [COMP]),
++        ("mode_2d", "\n#define MODE_2D\n", [COMP]),
 +    ]),
 +
 +    # ── Particles (particles_storage.cpp:56) ────────────────────────
@@ -22174,7 +22323,27 @@ index 00000000000..8bca09294d5
 +    # ── Particles Copy ──────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/particles_copy.glsl",
 +     GENERAL_DEFINES_NONE, [
-+        ("default", "", [COMP]),
++        ("ud0_instances", "\n#define MODE_FILL_INSTANCES\n", [COMP]),
++        ("ud0_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n", [COMP]),
++        ("ud0_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n", [COMP]),
++        ("ud1_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 1\n", [COMP]),
++        ("ud1_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 1\n", [COMP]),
++        ("ud1_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 1\n", [COMP]),
++        ("ud2_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 2\n", [COMP]),
++        ("ud2_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 2\n", [COMP]),
++        ("ud2_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 2\n", [COMP]),
++        ("ud3_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 3\n", [COMP]),
++        ("ud3_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 3\n", [COMP]),
++        ("ud3_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 3\n", [COMP]),
++        ("ud4_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 4\n", [COMP]),
++        ("ud4_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 4\n", [COMP]),
++        ("ud4_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 4\n", [COMP]),
++        ("ud5_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 5\n", [COMP]),
++        ("ud5_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 5\n", [COMP]),
++        ("ud5_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 5\n", [COMP]),
++        ("ud6_instances", "\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT 6\n", [COMP]),
++        ("ud6_sort", "\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 6\n", [COMP]),
++        ("ud6_instances_sort", "\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT 6\n", [COMP]),
 +    ]),
 +
 +    # ── Copy Effects ────────────────────────────────────────────────
@@ -22329,61 +22498,136 @@ index 00000000000..8bca09294d5
 +
 +    # ── Octahedral Map Effects ──────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_downsampler.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("rgba16f", "\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("rgb10_a2", "\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_downsampler_raster.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_filter.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("low_rgba16f", "\n#define USE_LOW_QUALITY\n\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("low_rgb10_a2", "\n#define USE_LOW_QUALITY\n\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++        ("low_array_rgba16f", "\n#define USE_LOW_QUALITY\n\n#define USE_TEXTURE_ARRAY\n\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("low_array_rgb10_a2", "\n#define USE_LOW_QUALITY\n\n#define USE_TEXTURE_ARRAY\n\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++        ("high_rgba16f", "\n#define USE_HIGH_QUALITY\n\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("high_rgb10_a2", "\n#define USE_HIGH_QUALITY\n\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++        ("high_array_rgba16f", "\n#define USE_HIGH_QUALITY\n\n#define USE_TEXTURE_ARRAY\n\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("high_array_rgb10_a2", "\n#define USE_HIGH_QUALITY\n\n#define USE_TEXTURE_ARRAY\n\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_filter_raster.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_roughness.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("rgba16f", "\n#define OCTMAP_FORMAT rgba16f\n", [COMP]),
++        ("rgb10_a2", "\n#define OCTMAP_FORMAT rgb10_a2\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/octmap_roughness_raster.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
 +
 +    # ── SSR ─────────────────────────────────────────────────────────
++    ("servers/rendering/renderer_rd/shaders/effects/screen_space_contact_shadows.glsl",
++     GENERAL_DEFINES_NONE, [
++        ("read_count_2", "\n#define READ_COUNT 2\n", [COMP]),
++        ("read_count_3", "\n#define READ_COUNT 3\n", [COMP]),
++        ("read_count_4", "\n#define READ_COUNT 4\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 +    ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_downsample.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("default", "", [COMP]),
++        ("odd_width", "\n#define MODE_ODD_WIDTH\n", [COMP]),
++        ("odd_height", "\n#define MODE_ODD_HEIGHT\n", [COMP]),
++        ("odd_width_height", "\n#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_filter.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 +    ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_hiz.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("default", "", [COMP]),
++        ("odd_width", "\n#define MODE_ODD_WIDTH\n", [COMP]),
++        ("odd_height", "\n#define MODE_ODD_HEIGHT\n", [COMP]),
++        ("odd_width_height", "\n#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 +
 +    # ── SSAO ────────────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/effects/ssao.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("default", "", [COMP]),
++        ("base", "\n#define SSAO_BASE\n", [COMP]),
++        ("adaptive", "\n#define ADAPTIVE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("non_smart", "\n#define MODE_NON_SMART\n", [COMP]),
++        ("smart", "\n#define MODE_SMART\n", [COMP]),
++        ("wide", "\n#define MODE_WIDE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("generate", "\n#define GENERATE_MAP\n", [COMP]),
++        ("process_a", "\n#define PROCESS_MAPA\n", [COMP]),
++        ("process_b", "\n#define PROCESS_MAPB\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssao_interleave.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("non_smart", "\n#define MODE_NON_SMART\n", [COMP]),
++        ("smart", "\n#define MODE_SMART\n", [COMP]),
++        ("half", "\n#define MODE_HALF\n", [COMP]),
++    ]),
 +
 +    # ── SSIL ────────────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/effects/ssil.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("default", "", [COMP]),
++        ("base", "\n#define SSIL_BASE\n", [COMP]),
++        ("adaptive", "\n#define ADAPTIVE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssil_blur.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("non_smart", "\n#define MODE_NON_SMART\n", [COMP]),
++        ("smart", "\n#define MODE_SMART\n", [COMP]),
++        ("wide", "\n#define MODE_WIDE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssil_importance_map.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("generate", "\n#define GENERATE_MAP\n", [COMP]),
++        ("process_a", "\n#define PROCESS_MAPA\n", [COMP]),
++        ("process_b", "\n#define PROCESS_MAPB\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/effects/ssil_interleave.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("non_smart", "\n#define MODE_NON_SMART\n", [COMP]),
++        ("smart", "\n#define MODE_SMART\n", [COMP]),
++        ("half", "\n#define MODE_HALF\n", [COMP]),
++    ]),
 +
 +    # ── Subsurface Scattering ───────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/effects/subsurface_scattering.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("11_samples", "\n#define USE_11_SAMPLES\n", [COMP]),
++        ("17_samples", "\n#define USE_17_SAMPLES\n", [COMP]),
++        ("25_samples", "\n#define USE_25_SAMPLES\n", [COMP]),
++    ]),
 +
 +    # ── SS Effects Downsample ───────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_NONE, [
++        ("default", "", [COMP]),
++        ("half_size", "\n#define USE_HALF_SIZE\n", [COMP]),
++        ("mips", "\n#define GENERATE_MIPS\n", [COMP]),
++        ("mips_half_size", "\n#define GENERATE_MIPS\n#define USE_HALF_SIZE\n", [COMP]),
++        ("half_buffers", "\n#define USE_HALF_BUFFERS\n", [COMP]),
++        ("half_buffers_half_size", "\n#define USE_HALF_BUFFERS\n#define USE_HALF_SIZE\n", [COMP]),
++        ("full_mips", "\n#define GENERATE_MIPS\n#define GENERATE_FULL_MIPS\n", [COMP]),
++    ]),
 +
 +    # ── Cluster ─────────────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/cluster_debug.glsl",
-+     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
++     GENERAL_DEFINES_NONE, [("default", "", [COMP])]),
 +    ("servers/rendering/renderer_rd/shaders/cluster_render.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
 +    ("servers/rendering/renderer_rd/shaders/cluster_store.glsl",
@@ -22395,7 +22639,13 @@ index 00000000000..8bca09294d5
 +
 +    # ── GI (gi.cpp:3573) ───────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/environment/gi.glsl",
-+     "\n#define SDFGI_OCT_SIZE 5\n", [("default", "", [COMP])]),
++     GENERAL_DEFINES_GI, [
++        ("voxel_gi", "\n#define USE_VOXEL_GI_INSTANCES\n", [COMP]),
++        ("voxel_gi_nearest", "\n#define USE_VOXEL_GI_INSTANCES\n#define SAMPLE_VOXEL_GI_NEAREST\n", [COMP]),
++        ("sdfgi", "\n#define USE_SDFGI\n", [COMP]),
++        ("combined", "\n#define USE_SDFGI\n\n#define USE_VOXEL_GI_INSTANCES\n", [COMP]),
++        ("combined_nearest", "\n#define USE_SDFGI\n\n#define USE_VOXEL_GI_INSTANCES\n#define SAMPLE_VOXEL_GI_NEAREST\n", [COMP]),
++    ]),
 +
 +    # ── GI Probe Write ──────────────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/giprobe_write.glsl",
@@ -22405,11 +22655,26 @@ index 00000000000..8bca09294d5
 +    ("servers/rendering/renderer_rd/shaders/environment/volumetric_fog.glsl",
 +     GENERAL_DEFINES_FOG, [("default", "", [COMP])]),
 +    ("servers/rendering/renderer_rd/shaders/environment/volumetric_fog_process.glsl",
-+     GENERAL_DEFINES_FOG_PROCESS, [("default", "", [COMP])]),
++     GENERAL_DEFINES_FOG_PROCESS, [
++        ("density", "\n#define NO_IMAGE_ATOMICS\n#define MODE_DENSITY\n", [COMP]),
++        ("density_sdfgi", "\n#define NO_IMAGE_ATOMICS\n#define MODE_DENSITY\n#define ENABLE_SDFGI\n", [COMP]),
++        ("filter", "\n#define NO_IMAGE_ATOMICS\n#define MODE_FILTER\n", [COMP]),
++        ("fog", "\n#define NO_IMAGE_ATOMICS\n#define MODE_FOG\n", [COMP]),
++        ("copy", "\n#define NO_IMAGE_ATOMICS\n#define MODE_COPY\n", [COMP]),
++    ]),
 +
 +    # ── Voxel GI (gi.cpp:3445) ─────────────────────────────────────
 +    ("servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl",
-+     GENERAL_DEFINES_VOXEL_GI, [("default", "", [COMP])]),
++     GENERAL_DEFINES_VOXEL_GI, [
++        ("compute_light", "\n#define MODE_COMPUTE_LIGHT\n", [COMP]),
++        ("second_bounce", "\n#define MODE_SECOND_BOUNCE\n", [COMP]),
++        ("update_mipmaps", "\n#define MODE_UPDATE_MIPMAPS\n", [COMP]),
++        ("write_texture", "\n#define MODE_WRITE_TEXTURE\n", [COMP]),
++        ("dynamic_lighting", "\n#define MODE_DYNAMIC\n#define MODE_DYNAMIC_LIGHTING\n", [COMP]),
++        ("dynamic_shrink_write", "\n#define MODE_DYNAMIC\n#define MODE_DYNAMIC_SHRINK\n#define MODE_DYNAMIC_SHRINK_WRITE\n", [COMP]),
++        ("dynamic_shrink_plot", "\n#define MODE_DYNAMIC\n#define MODE_DYNAMIC_SHRINK\n#define MODE_DYNAMIC_SHRINK_PLOT\n", [COMP]),
++        ("dynamic_shrink_plot_write", "\n#define MODE_DYNAMIC\n#define MODE_DYNAMIC_SHRINK\n#define MODE_DYNAMIC_SHRINK_PLOT\n#define MODE_DYNAMIC_SHRINK_WRITE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/environment/voxel_gi_debug.glsl",
 +     GENERAL_DEFINES_NONE, [("default", "", [VERT, FRAG])]),
 +    ("servers/rendering/renderer_rd/shaders/environment/voxel_gi_sdf.glsl",
@@ -22421,11 +22686,29 @@ index 00000000000..8bca09294d5
 +    ("servers/rendering/renderer_rd/shaders/environment/sdfgi_debug_probes.glsl",
 +     GENERAL_DEFINES_SDFGI_DEBUG, [("default", "", [VERT, FRAG])]),
 +    ("servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl",
-+     GENERAL_DEFINES_SDFGI_DIRECT_LIGHT, [("default", "", [COMP])]),
++     GENERAL_DEFINES_SDFGI_DIRECT_LIGHT, [
++        ("static", "\n#define MODE_PROCESS_STATIC\n", [COMP]),
++        ("dynamic", "\n#define MODE_PROCESS_DYNAMIC\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl",
-+     GENERAL_DEFINES_SDFGI_INTEGRATE, [("default", "", [COMP])]),
++     GENERAL_DEFINES_SDFGI_INTEGRATE, [
++        ("process", "\n#define MODE_PROCESS\n", [COMP]),
++        ("store", "\n#define MODE_STORE\n", [COMP]),
++        ("scroll", "\n#define MODE_SCROLL\n", [COMP]),
++        ("scroll_store", "\n#define MODE_SCROLL_STORE\n", [COMP]),
++    ]),
 +    ("servers/rendering/renderer_rd/shaders/environment/sdfgi_preprocess.glsl",
-+     GENERAL_DEFINES_SDFGI_PREPROCESS, [("default", "", [COMP])]),
++     GENERAL_DEFINES_SDFGI_PREPROCESS, [
++        ("scroll", "\n#define MODE_SCROLL\n", [COMP]),
++        ("scroll_occlusion", "\n#define MODE_SCROLL_OCCLUSION\n", [COMP]),
++        ("jumpflood_init", "\n#define MODE_INITIALIZE_JUMP_FLOOD\n", [COMP]),
++        ("jumpflood_init_half", "\n#define MODE_INITIALIZE_JUMP_FLOOD_HALF\n", [COMP]),
++        ("jumpflood", "\n#define MODE_JUMPFLOOD\n", [COMP]),
++        ("jumpflood_optimized", "\n#define MODE_JUMPFLOOD_OPTIMIZED\n", [COMP]),
++        ("upscale_jumpflood", "\n#define MODE_UPSCALE_JUMP_FLOOD\n", [COMP]),
++        ("occlusion", "\n#define MODE_OCCLUSION\n", [COMP]),
++        ("store", "\n#define MODE_STORE\n", [COMP]),
++    ]),
 +]
 +# fmt: on
 +
@@ -22491,12 +22774,14 @@ index 00000000000..8bca09294d5
 +            pass
 +
 +
-+def convert_spirv_batch(spv_files, tint_cli_path):
++def convert_spirv_batch(spv_files, tint_cli_path, overrides=False):
 +    """Convert multiple SPIR-V files to WGSL using the Tint CLI tool.
 +
 +    Args:
 +        spv_files: List of (key, spv_path) tuples.
 +        tint_cli_path: Path to tint_convert_cli binary.
++        overrides: Keep specialization constants as WGSL `override` declarations
++            instead of freezing them to their default values.
 +
 +    Returns:
 +        Dict mapping key to WGSL string (or None on failure).
@@ -22506,8 +22791,12 @@ index 00000000000..8bca09294d5
 +
 +    paths = [p for _, p in spv_files]
 +    try:
++        command = [tint_cli_path, "--batch"]
++        if overrides:
++            command.append("--overrides")
++        command += paths
 +        result = subprocess.run(
-+            [tint_cli_path, "--batch"] + paths,
++            command,
 +            capture_output=True,
 +            text=True,
 +            timeout=120,
@@ -22660,13 +22949,29 @@ index 00000000000..8bca09294d5
 +    # Batch convert all SPIR-V to WGSL.
 +    if spv_batch:
 +        print(f"[WGSL Precompile] Converting {len(spv_batch)} SPIR-V modules to WGSL...")
-+        wgsl_results = convert_spirv_batch(spv_batch, tint_cli)
++        # Prefer override-preserving WGSL. Tint's risk scans reject a small
++        # number of modules that cannot be lowered to WGSL overrides; those
++        # fall back to frozen-default WGSL below.
++        override_results = convert_spirv_batch(spv_batch, tint_cli, overrides=True)
++        override_ok = {key for key, _ in spv_batch if override_results.get(key) is not None}
++        fallback = [(key, path) for key, path in spv_batch if key not in override_ok]
++        if fallback:
++            print(f"[WGSL Precompile] {len(fallback)} modules need frozen-default fallback...")
++            fallback_results = convert_spirv_batch(fallback, tint_cli, overrides=False)
++            for key, _ in fallback:
++                override_results[key] = fallback_results.get(key)
++        wgsl_results = override_results
 +
 +        for key, spv_path in spv_batch:
 +            wgsl = wgsl_results.get(key)
 +            if wgsl is None:
 +                failed_convert += 1
 +            else:
++                if key in override_ok:
++                    # Runtime uses this marker to tell that every specialization
++                    # constant was preserved as an override (or provably unused),
++                    # so it may pass pipeline constants instead of re-running Tint.
++                    wgsl = "// WGSL_OVERRIDE_SAFE\n" + wgsl
 +                spv_hash = compute_spv_hash(spv_data[key])
 +                # Avoid duplicate hashes (same SPIR-V from different variants).
 +                if not any(h == spv_hash for h, _ in entries):

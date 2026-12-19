@@ -84,7 +84,10 @@ Key design decisions inherited from the upstream komm64 driver (and maintained h
   image-samplers split into separate texture + sampler bindings, push-constant blocks rewritten
   to the binding-120 storage buffer, plus depth-image flags, position-Y negation and point-size
   fixups; `spirv_to_wgsl.cpp`/`tint_wrapper.cpp` isolate the C++20 Tint headers from the engine
-  build. There is **no web shader bake** (see §7).
+  build. Engine built-in variants are precompiled offline by `wgsl_precompile.py` into a
+  hash-indexed WGSL table, and specialization constants use WGSL `override` pipeline constants
+  (avoiding per-specialization Tint); project material scene shaders still run Tint on a cold
+  load. There is **no PCK shader bake** (see §7).
 - **Barriers are no-ops.** WebGPU tracks resource hazards automatically; all barrier/sync
   commands do nothing. The compute-pass splitter still tracks usage to split passes where the
   driver needs explicit scopes (see the audit in §8).

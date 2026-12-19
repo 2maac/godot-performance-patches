@@ -20160,11 +20160,41 @@ index 00000000000..ba3e07c44e6
 +Each phase is independent and can be shipped separately.
 diff --git a/webgpu/notes/precompile_specialized_to_wgsl.md b/webgpu/notes/precompile_specialized_to_wgsl.md
 new file mode 100644
-index 00000000000..5b91ba02a19
+index 00000000000..1972c761f8b
 --- /dev/null
 +++ b/webgpu/notes/precompile_specialized_to_wgsl.md
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,447 @@
 +# Build-Time WGSL Precompilation for Specialized Shaders via `override` Constants
++
++> **2026-12-19 update (current Forward+ state).** The Tint override path is now
++> enabled for **Forward+** too, both at runtime and for the build-time precompile
++> table:
++>
++> - `webgpu_spirv_to_wgsl_with_overrides()` preprocesses without freezing
++>   spec constants, runs the same Tint/override risk scans as `tint_cli`, and
++>   falls back to frozen defaults when a module is not safe. `_shader_build()`
++>   marks a shader override-capable when every SPIR-V stage succeeded; pipeline
++>   creation then passes specialization values as WebGPU pipeline constants and
++>   reuses the base modules (no specialized SPIR-V copies).
++> - `wgsl_precompile.py` converts its registry with
++>   `tint_convert_cli --overrides`, falling back to frozen WGSL for rejected modules, and marks
++>   successful entries with `// WGSL_OVERRIDE_SAFE`. The registry was also
++>   corrected/expanded to match the WebGPU variants and defines (GI, SDFGI,
++>   VoxelGI, particles copy, SSAO/SSIL, canvas SDF, octmap, fog, SSR, ...):
++>   69 shader files, 238 unique table entries from 267 modules (was 68/130).
++> - Measured on a minimal Forward+ cube+sphere project in Chrome (macOS,
++>   headless, fresh profile, 3 runs): median time-to-ready 4253 ms → 2399 ms;
++>   Tint 2552 ms → 769 ms; precompiled hits 53 → 170; specialized modules
++>   54/1252 ms → 0; override pipelines 0 → 47; GPU errors 0. A same-session
++>   reload was 607 ms with 0 ms Tint and 21 disk hits. Template zip grew
++>   +165 KB (+1.2%).
++>
++> Material-specific Forward+ scene shaders still take Tint on a cold load
++> (about 0.7 s in the test; the default-material scene shaders included),
++> because their material code is only known per project. Full WGSL coverage of
++> those would need an export-time per-project bake; the earlier PCK shader bake
++> was removed for size/startup reasons. The 2026-11-29 note below is retained
++> as history (Forward Mobile web is not built).
 +
 +> **2026-11-29 update (current state).** This note documents the original
 +> **naga** implementation. Naga was replaced by Tint in the 4.6.2→4.8 migration
@@ -51317,7 +51347,7 @@ index 00000000000..05ac0e2f6de
 +}
 diff --git a/webgpu/tests/wgsl_cache/test_wgsl_precompile.py b/webgpu/tests/wgsl_cache/test_wgsl_precompile.py
 new file mode 100644
-index 00000000000..784e1c3d885
+index 00000000000..2b2d2329776
 --- /dev/null
 +++ b/webgpu/tests/wgsl_cache/test_wgsl_precompile.py
 @@ -0,0 +1,436 @@
@@ -51343,7 +51373,7 @@ index 00000000000..784e1c3d885
 +import tempfile
 +
 +# Add the driver directory to path so we can import wgsl_precompile.
-+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
++REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 +sys.path.insert(0, os.path.join(REPO_ROOT, "drivers", "webgpu"))
 +
 +import wgsl_precompile
