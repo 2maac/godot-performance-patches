@@ -3,6 +3,7 @@
  *
  * Bakes:  python3 tools/webgpu_pipeline_warmup/bake_manifest.py ...  (per platform)
  * Ships:  grit_manifest_<win|mac>.json.gz next to index.html
+ *         grit_wgsl_bake.bin (optional export-time per-project WGSL bake)
  *
  * URL switches:
  *   ?warmup=record       capture a fresh, downloadable target manifest
@@ -17,6 +18,8 @@
 
   function query(name){ try { return new URLSearchParams(location.search).get(name); } catch (e) { return null; } }
   const CFG = window.__GRIT_WARMUP_CONFIG || {};
+  const wgslBake = !!CFG.wgsl_bake;
+  let wgslReady = null;
   function platformTag(){
     const ua = navigator.userAgent || '';
     var os = 'unknown';
@@ -149,10 +152,83 @@
     else document.addEventListener('DOMContentLoaded', () => document.body.appendChild(button), { once: true });
   }
 
+  // Compact binary format shared with export_bake.py / the driver capture:
+  // "GWSL" magic, version, count, then sorted { hash_hi, hash_lo, len, wgsl }.
+  function wgslBakeBlob() {
+    const map = window.__gritWgslCapture || {};
+    const encoder = new TextEncoder();
+    const entries = [];
+    let size = 12;
+    for (const rawKey of Object.keys(map).sort()) {
+      if (!Object.prototype.hasOwnProperty.call(map, rawKey)) continue;
+      const key = rawKey.toLowerCase().padStart(16, '0');
+      const bytes = encoder.encode(map[rawKey]);
+      entries.push([key, bytes]);
+      size += 12 + bytes.length;
+    }
+    const buffer = new ArrayBuffer(size);
+    const view = new DataView(buffer);
+    const bytes = new Uint8Array(buffer);
+    view.setUint32(0, 0x4c535747, true); // "GWSL"
+    view.setUint16(4, 1, true);
+    view.setUint16(6, 0, true);
+    view.setUint32(8, entries.length, true);
+    let offset = 12;
+    for (const [key, data] of entries) {
+      view.setUint32(offset, parseInt(key.slice(0, 8), 16) >>> 0, true);
+      view.setUint32(offset + 4, parseInt(key.slice(8, 16), 16) >>> 0, true);
+      view.setUint32(offset + 8, data.length, true);
+      bytes.set(data, offset + 12);
+      offset += 12 + data.length;
+    }
+    return new Blob([buffer], { type: 'application/octet-stream' });
+  }
+
+  async function compressedCapture(blob) {
+    if (typeof CompressionStream === 'undefined') return blob;
+    try {
+      return await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+    } catch (e) { return blob; }
+  }
+
+  async function loadWgslBake() {
+    const map = Object.create(null);
+    window.__GRIT_WGSL_BAKE = map;
+    try {
+      const build = CFG.build ? ('?b=' + encodeURIComponent(CFG.build)) : '';
+      const response = await fetch('grit_wgsl_bake.bin' + build);
+      if (!response.ok) return map;
+      let data = new Uint8Array(await response.arrayBuffer());
+      if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
+        if (typeof DecompressionStream === 'undefined') return map;
+        data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      }
+      if (data.length < 12) return map;
+      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (view.getUint32(0, true) !== 0x4c535747 || view.getUint16(4, true) !== 1) return map;
+      const count = view.getUint32(8, true);
+      const decoder = new TextDecoder();
+      let offset = 12;
+      for (let i = 0; i < count; i++) {
+        if (offset + 12 > data.length) break;
+        const hi = view.getUint32(offset, true), lo = view.getUint32(offset + 4, true);
+        const length = view.getUint32(offset + 8, true);
+        offset += 12;
+        if (offset + length > data.length) break;
+        map[hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0')] = decoder.decode(data.subarray(offset, offset + length));
+        offset += length;
+      }
+      if (count) console.log('[GRIT-WARMUP] loaded ' + Object.keys(map).length + ' baked WGSL modules');
+    } catch (e) { console.log('[GRIT-WARMUP] baked WGSL unavailable: ' + e); }
+    return map;
+  }
+
   // Only the editor's temporary loopback page sets capture mode. The game
   // has to render before WebGPU can provide concrete pipeline descriptors.
   function captureStartup(cache) {
     if (location.hostname !== '127.0.0.1') return;
+    const wantManifest = CFG.capture_manifest !== false;
+    const wantWgsl = !!CFG.capture_wgsl;
     let previous = -1, quiet = 0;
     const start = performance.now();
     const timer = setInterval(async () => {
@@ -165,8 +241,15 @@
       if (elapsed < 120000 && (document.getElementById('status') || quiet < 5)) return;
       clearInterval(timer);
       try {
-        const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
-        if (!response.ok) throw new Error('HTTP ' + response.status);
+        if (wantWgsl) {
+          const blob = await compressedCapture(wgslBakeBlob());
+          const response = await fetch('capture_wgsl', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+          if (!response.ok) throw new Error('WGSL HTTP ' + response.status);
+        }
+        if (wantManifest) {
+          const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+        }
         const message = new Blob(['WebGPU capture complete. You can close this tab.'], { type: 'text/plain' });
         location.replace(URL.createObjectURL(message));
       } catch (e) { console.log('[GRIT-WARMUP] editor capture failed: ' + e); }
@@ -442,21 +525,31 @@
     if (typeof GPUAdapter === 'undefined' || !GPUAdapter.prototype) { setTimeout(installAdapter, 10); return; }
     if (GPUAdapter.prototype.__grit_wrapped) return;
     const orig = GPUAdapter.prototype.requestDevice;
-    GPUAdapter.prototype.requestDevice = function() {
+    function request(adapter, args) {
       const m = mode();
-      if (m === 'off') return orig.apply(this, arguments);
-      const p = orig.apply(this, arguments);
+      if (m === 'off') return orig.apply(adapter, args);
+      const p = orig.apply(adapter, args);
       if (m === 'background' || m === 'record') {
         p.then(function(dev){ replay(dev).catch(function(e){ console.log('[GRIT-WARMUP] replay error: ' + e); }); });
         return p;
       }
       console.log('[GRIT-WARMUP] ' + m + ' mode: delaying engine start until warm-up completes');
       return p.then(function(dev){ return replay(dev).then(function(){ return dev; }, function(err){ console.log('[GRIT-WARMUP] replay failed: ' + err); return dev; }); });
+    }
+    GPUAdapter.prototype.requestDevice = function() {
+      const adapter = this, args = arguments;
+      if (!wgslReady) return request(adapter, args);
+      return wgslReady.then(function(){ return request(adapter, args); });
     };
     GPUAdapter.prototype.__grit_wrapped = true;
     console.log('[GRIT-WARMUP] adapter patch installed (mode=' + mode() + ', manifest=' + MANIFEST_URL + ')');
   }
+  if (wgslBake) {
+    wgslReady = loadWgslBake();
+  }
   if (mode() !== 'off') {
     installDevicePatches();
+  } else if (wgslBake) {
+    installAdapter();
   }
 })();

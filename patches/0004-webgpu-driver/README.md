@@ -483,18 +483,32 @@ comparison scene.
 
 ---
 
-## 7. Runtime shader translation, WGSL cache and the removed shader bake
+## 7. Runtime shader translation, WGSL cache and the optional project WGSL bake
 
 HTML5 Fast exports translate shaders at runtime: GLSL → SPIR-V at build time (glslang) and
-SPIR-V → WGSL in the browser (this driver + Tint compiled into the wasm). There is **no web
-shader-bake option** in the stack any more — the former opt-in per-preset bake
-(`shader_baker/enabled`, baked WGSL containers in the PCK, editor feature-set emulation,
-Save-&-Restart flow) was removed on 2026-12-05: with the threaded encrypted-pack decode and lazy
-demo data in place it made no meaningful difference to HTML5 startup while roughly doubling the
-PCK (~597 → ~998 MB on the TPS demo). Web shaders now compile/translate on first use as in stock
-Godot, and the PCK carries no shader cache. The removal is why editors no longer build
-Tint/SPIRV-Tools/the WebGPU shader container (editor-binary size dropped ~4 MB) — but HTML5
-templates still do.
+SPIR-V → WGSL in the browser (this driver + Tint compiled into the wasm). Engine built-in
+variants are precompiled into a hash-indexed WGSL table in the template, and specialization
+constants use WGSL `override` pipeline constants; only project-specific scene/material shader
+variants need Tint on a cold load. The old bake was a different mechanism: opt-in per-preset
+`shader_baker/enabled` baked full shader containers into the PCK, required editor feature-set
+emulation and a Save-&-Restart flow, and was removed on 2026-12-05 because it roughly doubled the
+PCK (~597 → ~998 MB on the TPS demo) for little startup gain.
+
+The current optional mechanism is **export-time per-project WGSL baking**, enabled from the
+HTML5 Fast preset as `webgpu/bake_wgsl` (default `false`). During export the existing temporary
+WebGPU preview records only the stages that actually needed Tint or the persistent cache
+(built-in precompiled entries are not duplicated), encodes them into a sorted `GWSL` binary
+table, gzips it in the browser and writes a small sidecar `grit_wgsl_bake.bin` next to the HTML.
+The warm-up loader fetches and inflates that sidecar before WebGPU device creation; the driver
+then serves those WGSL strings synchronously from `window.__GRIT_WGSL_BAKE` instead of running
+Tint. The PCK and wasm are unchanged, there is no editor renderer emulation or restart
+requirement, and missing/corrupt bake files fall back to the normal runtime path.
+
+Measured on a minimal Forward+ cube+sphere project (Chrome macOS headless): the bake captured
+21 runtime WGSL modules (877 KB raw → 156 KB gzip sidecar); cold time-to-ready dropped from
+~2.37 s to ~1.60 s with Tint at 0 ms (21 baked hits) and zero GPU/page errors. Like the warm-up
+manifest, coverage is limited to shaders reached during the startup preview; later scenes still
+use runtime Tint and the persistent cache.
 
 To keep a returning browser from reusing translations produced by an older writer, the driver's
 persistent WGSL cache is keyed by the stack build (see `drivers/webgpu/wgsl_cache_blob.h` and

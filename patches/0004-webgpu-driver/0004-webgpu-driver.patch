@@ -47,10 +47,10 @@ index d123f312396..d8b639d0b28 100644
  	/*****************/
 diff --git a/drivers/webgpu/README.md b/drivers/webgpu/README.md
 new file mode 100644
-index 00000000000..c4e975505f4
+index 00000000000..a2add8330ca
 --- /dev/null
 +++ b/drivers/webgpu/README.md
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,154 @@
 +# WebGPU Rendering Driver for Godot 4.6
 +
 +A `RenderingDeviceDriver` / `RenderingContextDriver` implementation targeting
@@ -123,7 +123,10 @@ index 00000000000..c4e975505f4
 +as WebGPU pipeline constants and reuses one shader module, instead of patching
 +SPIR-V and re-running Tint for every pipeline. Runtime-translated SPIR-V uses
 +the same override-first path, with Tint/override risk scans and a frozen-default
-+fallback. See `webgpu/notes/precompile_specialized_to_wgsl.md`.
++fallback. The optional HTML5 export setting `webgpu/bake_wgsl` captures a
++project's startup Tint results during the export preview into a small gzipped
++`grit_wgsl_bake.bin` sidecar (loaded before device creation), avoiding Tint for
++those shaders too. See `webgpu/notes/precompile_specialized_to_wgsl.md`.
 +
 +### Barrier No-ops
 +WebGPU tracks resource hazards automatically. All barrier/sync commands are
@@ -2063,10 +2066,10 @@ index 00000000000..e1ca81df522
 +#endif // WEBGPU_ENABLED
 diff --git a/drivers/webgpu/rendering_device_driver_webgpu.cpp b/drivers/webgpu/rendering_device_driver_webgpu.cpp
 new file mode 100644
-index 00000000000..cc5a732495a
+index 00000000000..d15a8b390e5
 --- /dev/null
 +++ b/drivers/webgpu/rendering_device_driver_webgpu.cpp
-@@ -0,0 +1,11922 @@
+@@ -0,0 +1,11983 @@
 +/**************************************************************************/
 +/*  rendering_device_driver_webgpu.cpp                                    */
 +/**************************************************************************/
@@ -2432,6 +2435,8 @@ index 00000000000..cc5a732495a
 +// samplers and bind them as-is.
 +static HashSet<uint64_t> _wgpu_comparison_samplers;
 +static uint32_t _spv_to_wgsl_cache_misses = 0;
++// Hits from the export-time per-project WGSL bake (grit_wgsl_bake.bin).
++static uint32_t _spv_to_wgsl_bake_hits = 0;
 +// Tint milliseconds spent in the current frame, folded into perf.frame_tint_ms at
 +// the next begin_segment() (the WGSL cache helper is a free function, so it cannot
 +// touch the driver's perf member directly).
@@ -2552,6 +2557,45 @@ index 00000000000..cc5a732495a
 +	return out;
 +}
 +
++static String _spv_wgsl_hash_key(uint64_t p_hash) {
++	// Do not use String::pad_zeros(): it treats leading hex letters (a-f) as a
++	// sign/prefix and inserts zeros after them, corrupting the key.
++	String key = String::num_uint64(p_hash, 16);
++	while (key.length() < 16) {
++		key = "0" + key;
++	}
++	return key;
++}
++
++// Export-time WGSL bake: the warmup capture page opts in through this flag.
++// Only runtime-translated / disk-cached entries are recorded; shaders already
++// covered by the built-in precompile table are never duplicated.
++static void _record_wgsl_for_capture(uint64_t p_hash, const String &p_wgsl) {
++	if (p_wgsl.is_empty()) {
++		return;
++	}
++	const CharString key = _spv_wgsl_hash_key(p_hash).utf8();
++	const CharString wgsl = p_wgsl.utf8();
++	EM_ASM({
++		if (window.__GRIT_WGSL_CAPTURE) {
++			(window.__gritWgslCapture || (window.__gritWgslCapture = {}))[UTF8ToString($0)] = UTF8ToString($1);
++		}
++	}, key.get_data(), wgsl.get_data());
++}
++
++// Look up a stage in the optional export-time WGSL bake loaded by
++// grit_warmup.js. Returns a malloc'd WGSL string (caller frees) or nullptr.
++static char *_lookup_project_wgsl_bake(uint64_t p_hash) {
++	const CharString key = _spv_wgsl_hash_key(p_hash).utf8();
++	return (char *)EM_ASM_PTR({
++		const map = window.__GRIT_WGSL_BAKE;
++		if (!map) return 0;
++		const wgsl = map[UTF8ToString($0)];
++		if (wgsl === undefined) return 0;
++		return stringToNewUTF8(wgsl);
++	}, key.get_data());
++}
++
 +static char *_spv_to_wgsl_cached(const uint8_t *p_spv_ptr, int p_spv_size, bool *r_override_safe = nullptr) {
 +	uint32_t hash_lo = hash_murmur3_buffer(p_spv_ptr, p_spv_size);
 +	uint32_t hash_hi = hash_murmur3_buffer(p_spv_ptr, p_spv_size, 0x9E3779B9);
@@ -2595,16 +2639,34 @@ index 00000000000..cc5a732495a
 +		return out;
 +	}
 +
-+	// 3. Check the persistent cache from an earlier run of this build.
++	// 3. Check the export-time per-project WGSL bake (if present).
++	char *prebaked = _lookup_project_wgsl_bake(spv_hash);
++	if (prebaked) {
++		_spv_to_wgsl_bake_hits++;
++		String wgsl(prebaked);
++		const bool override_safe = wgsl.find("WGSL_OVERRIDE_SAFE") != -1 || wgsl.find("@id(") != -1;
++		_spv_to_wgsl_cache[spv_hash] = wgsl;
++		_spv_to_wgsl_override_safe[spv_hash] = override_safe;
++		if (r_override_safe) {
++			*r_override_safe = override_safe;
++		}
++		return prebaked;
++	}
++
++	// 4. Check the persistent cache from an earlier run of this build.
 +	const String &disk_dir = _wgsl_disk_cache_dir();
 +	const String disk_path = disk_dir.is_empty() ? String() : disk_dir.path_join(String::num_uint64(spv_hash, 16) + ".wgsl");
 +	if (!disk_path.is_empty() && FileAccess::exists(disk_path)) {
 +		String wgsl = FileAccess::get_file_as_string(disk_path);
 +		if (!wgsl.is_empty()) {
 +			_spv_to_wgsl_disk_hits++;
-+			_spv_to_wgsl_cache[spv_hash] = wgsl;
 +			const bool override_safe = wgsl.find("WGSL_OVERRIDE_SAFE") != -1 || wgsl.find("@id(") != -1;
++			if (override_safe && wgsl.find("WGSL_OVERRIDE_SAFE") == -1) {
++				wgsl = "// WGSL_OVERRIDE_SAFE\n" + wgsl;
++			}
++			_spv_to_wgsl_cache[spv_hash] = wgsl;
 +			_spv_to_wgsl_override_safe[spv_hash] = override_safe;
++			_record_wgsl_for_capture(spv_hash, wgsl);
 +			if (r_override_safe) {
 +				*r_override_safe = override_safe;
 +			}
@@ -2612,7 +2674,7 @@ index 00000000000..cc5a732495a
 +		}
 +	}
 +
-+	// 4. Fall back to Tint (for specialized shaders and shaders not in the table).
++	// 5. Fall back to Tint (for specialized shaders and shaders not in the table).
 +	_spv_to_wgsl_cache_misses++;
 +
 +	const double tint_start = emscripten_get_now();
@@ -2630,6 +2692,7 @@ index 00000000000..cc5a732495a
 +		}
 +		_spv_to_wgsl_cache[spv_hash] = cached_wgsl;
 +		_spv_to_wgsl_override_safe[spv_hash] = override_safe;
++		_record_wgsl_for_capture(spv_hash, cached_wgsl);
 +		if (r_override_safe) {
 +			*r_override_safe = override_safe;
 +		}
@@ -13625,10 +13688,10 @@ index 00000000000..cc5a732495a
 +				submits_per_frame, replay_write_pack);
 +		const WGCreationStats &cs = _creation_stats;
 +		EM_ASM({
-+			console.log('[PERF] create: shaders=' + $0 + '/' + $12 + '/' + $1.toFixed(0) + 'ms tint=' + $2 + '/' + $3.toFixed(0) + 'ms precompiled=' + $4 + ' disk=' + $11 +
++			console.log('[PERF] create: shaders=' + $0 + '/' + $12 + '/' + $1.toFixed(0) + 'ms tint=' + $2 + '/' + $3.toFixed(0) + 'ms precompiled=' + $4 + ' baked=' + $14 + ' disk=' + $11 +
 +				' spec_modules=' + $5 + '/' + $6.toFixed(0) + 'ms render_pipelines=' + $7 + '/' + $8.toFixed(0) + 'ms compute_pipelines=' + $9 + '/' + $10.toFixed(0) + 'ms overrides=' + $13 + ' at=' + performance.now().toFixed(0));
 +		}, cs.shaders, cs.shader_ms, _spv_to_wgsl_cache_misses, cs.tint_ms, _spv_to_wgsl_precompiled_hits,
-+				cs.spec_modules, cs.spec_ms, cs.render_pipelines, cs.render_pipeline_ms, cs.compute_pipelines, cs.compute_pipeline_ms, _spv_to_wgsl_disk_hits, cs.shaders_requested, cs.override_pipelines);
++				cs.spec_modules, cs.spec_ms, cs.render_pipelines, cs.render_pipeline_ms, cs.compute_pipelines, cs.compute_pipeline_ms, _spv_to_wgsl_disk_hits, cs.shaders_requested, cs.override_pipelines, _spv_to_wgsl_bake_hits);
 +		perf.reset();
 +		perf.reset_frame_window();
 +			perf.frames_since_log = 0;
@@ -13974,6 +14037,7 @@ index 00000000000..cc5a732495a
 +	stats["wgsl_cache_hits"] = int(_spv_to_wgsl_cache_hits);
 +	stats["wgsl_cache_misses"] = int(_spv_to_wgsl_cache_misses);
 +	stats["wgsl_disk_hits"] = int(_spv_to_wgsl_disk_hits);
++	stats["wgsl_bake_hits"] = int(_spv_to_wgsl_bake_hits);
 +	stats["async_pipelines_pending"] = get_pending_async_pipeline_count();
 +	stats["async_pipeline_compilation"] = is_async_pipeline_compilation_enabled();
 +	return stats;

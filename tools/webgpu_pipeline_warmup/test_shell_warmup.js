@@ -137,20 +137,25 @@ function visit(storage, build, files = [], fetch = assert.fail, search = '', bro
     async createComputePipelineAsync(desc) { return this.createComputePipeline(desc); }
   }
   class GPUAdapter { async requestDevice() { return new GPUDevice(); } }
+  const config = { build, files, manifest: 'warmup/', mode: browser.mode || 'block', wgsl_bake: !!browser.wgsl_bake };
+  if (browser.capture_manifest !== undefined) config.capture_manifest = browser.capture_manifest;
+  if (browser.capture_wgsl !== undefined) config.capture_wgsl = browser.capture_wgsl;
   const window = {
-    __GRIT_WARMUP_CONFIG: { build, files, manifest: 'warmup/', mode: browser.mode || 'block' },
+    __GRIT_WARMUP_CONFIG: config,
     caches: { open: async () => ({
       match: async k => storage.get(k)?.clone(),
       put: async (k, v) => storage.set(k, v)
     }) }
   };
+  if (browser.extraWindow) Object.assign(window, browser.extraWindow);
   vm.runInNewContext(source, {
     window, GPUDevice, GPUAdapter, navigator: { userAgent: 'Chrome Windows' },
     location: { origin: 'https://example.test', pathname: '/demo/', search },
     performance, Response, Blob, TextDecoder, URLSearchParams, DecompressionStream,
+    TextEncoder, CompressionStream: typeof CompressionStream === 'undefined' ? undefined : CompressionStream,
     ...browser, fetch, setTimeout: fn => { flush = fn; }, clearTimeout() {}
   });
-  return { compiled, device: new GPUAdapter().requestDevice(), flush: () => flush() };
+  return { compiled, device: new GPUAdapter().requestDevice(), flush: () => flush(), window };
 }
 
 test('empty export learns device pipelines, replays a reload and invalidates on re-export', async () => {
@@ -236,4 +241,59 @@ test('editor captures startup automatically and the portable file replays on all
     assert.deepEqual(urls, ['warmup/' + name]);
     assert.equal(site.compiled[0].vertex.module.code, 'test shader');
   }
+});
+
+test('editor captures a compressed WGSL bake without a manifest when requested', async () => {
+  const requests = [];
+  let poll;
+  const preview = visit(new Map(), '', [], async (url, opts) => {
+    requests.push([url, opts]);
+    if (url === 'capture_wgsl') {
+      assert.equal(opts.method, 'POST');
+      return new Response('', { status: 200 });
+    }
+    return new Response('');
+  }, '', {
+    mode: 'capture', wgsl_bake: false, capture_manifest: false, capture_wgsl: true,
+    location: { hostname: '127.0.0.1', replace() {} }, URL,
+    extraWindow: {
+      __GRIT_WGSL_CAPTURE: true,
+      __gritWgslCapture: { '0000000000000010': 'example WGSL source' }
+    },
+    document: { getElementById: () => null, body: {} },
+    setInterval: fn => { poll = fn; }, clearInterval() {}
+  });
+  const gpu = await preview.device;
+  const module = gpu.createShaderModule({ code: 'test shader' });
+  gpu.createRenderPipeline({ layout: 'auto', vertex: { module } });
+  for (let i = 0; i < 6; i++) await poll();
+  assert.deepEqual(requests.map(r => r[0]), ['capture_wgsl']);
+  const bytes = Buffer.from(await requests[0][1].body.arrayBuffer());
+  const raw = bytes[0] === 0x1f && bytes[1] === 0x8b ? require('node:zlib').gunzipSync(bytes) : bytes;
+  assert.equal(raw.toString('ascii', 0, 4), 'GWSL');
+  assert.equal(raw.readUInt32LE(8), 1);
+  assert.equal(raw.readUInt32LE(12), 0);
+  assert.equal(raw.readUInt32LE(16), 0x10);
+  const length = raw.readUInt32LE(20);
+  assert.equal(raw.toString('utf8', 24, 24 + length), 'example WGSL source');
+});
+
+test('project WGSL bake is loaded and parsed before the WebGPU device is exposed', async () => {
+  const source = Buffer.from('example baked WGSL');
+  const raw = Buffer.alloc(12 + 12 + source.length);
+  raw.write('GWSL', 0, 'ascii');
+  raw.writeUInt16LE(1, 4);
+  raw.writeUInt32LE(1, 8);
+  raw.writeUInt32LE(0, 12);
+  raw.writeUInt32LE(0x10, 16);
+  raw.writeUInt32LE(source.length, 20);
+  source.copy(raw, 24);
+  const urls = [];
+  const page = visit(new Map(), 'build', [], async url => {
+    urls.push(url);
+    return new Response(require('node:zlib').gzipSync(raw));
+  }, '', { mode: 'off', wgsl_bake: true });
+  await page.device;
+  assert.deepEqual(urls, ['grit_wgsl_bake.bin?b=build']);
+  assert.equal(page.window.__GRIT_WGSL_BAKE['0000000000000010'], 'example baked WGSL');
 });

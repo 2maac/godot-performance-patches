@@ -12,6 +12,20 @@ import urllib.parse
 import webbrowser
 
 MAX_SIZE = 64 * 1024 * 1024
+MAX_WGSL_SIZE = 512 * 1024 * 1024
+
+
+def _atomic_write(target, writer):
+    target.parent.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        tmp = Path(out.name)
+        writer(out)
+    try:
+        tmp.chmod(target.parent.stat().st_mode & 0o644)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def save_capture(body, target):
@@ -24,29 +38,49 @@ def save_capture(body, target):
     # These are portable WebGPU descriptors. Do not copy the host's OS tag,
     # adapter information, user agent or any GPU driver binaries.
     data["meta"] = {"portable": True}
-    target.parent.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
-        tmp = Path(out.name)
-    try:
-        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as out:
-            json.dump(data, out, separators=(",", ":"), ensure_ascii=False)
-        tmp.chmod(target.parent.parent.stat().st_mode & 0o644)
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    def write(out):
+        with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=3, mtime=0) as gz:
+            gz.write(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    _atomic_write(target, write)
 
 
-def capture(page):
+def save_wgsl(data, target):
+    # The browser sends a gzip-compressed "GWSL" binary table when available,
+    # or the uncompressed table when CompressionStream is unavailable.
+    if len(data) < 12 or not (data[:2] == b"\x1f\x8b" or data[:4] == b"GWSL"):
+        raise ValueError("bad WGSL bake")
+    def write(out):
+        out.write(data)
+    _atomic_write(target, write)
+
+
+def capture(page, capture_manifest=True, capture_wgsl=False):
+    if not capture_manifest and not capture_wgsl:
+        return False
     done = threading.Event()
+    lock = threading.Lock()
+    wanted = set()
+    received = set()
+    if capture_manifest:
+        wanted.add("manifest")
+    if capture_wgsl:
+        wanted.add("wgsl")
+
+    def mark(kind):
+        with lock:
+            received.add(kind)
+            if wanted <= received:
+                done.set()
+
     prefix = "/" + secrets.token_hex(24) + "/"
     base = page.stem
     files = {base + suffix for suffix in (
         ".html", ".js", ".loader.js", ".engine.js", ".pck", ".wasm", ".png",
         ".icon.png", ".apple-touch-icon.png", ".audio.worklet.js",
         ".audio.position.worklet.js", ".worker.js")}
-    files.update(("grit_warmup.js", "grit_warmup_config.js", page.name))
-    target = page.parent / "warmup" / "grit_manifest_portable.json.gz"
+    files.update(("grit_warmup.js", "grit_warmup_config.js", "grit_wgsl_bake.bin", page.name))
+    manifest_target = page.parent / "warmup" / "grit_manifest_portable.json.gz"
+    wgsl_target = page.parent / "grit_wgsl_bake.bin"
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -66,7 +100,10 @@ def capture(page):
                 return self.send_error(404)
             if name == "grit_warmup_config.js":
                 # Only this temporary loopback page can submit a recording.
-                body = b'window.__GRIT_WARMUP_CONFIG = {mode:"capture"};'
+                body = ('window.__GRIT_WARMUP_CONFIG = {mode:"capture", capture_manifest:%s, capture_wgsl:%s};%s'
+                        % ("true" if capture_manifest else "false",
+                           "true" if capture_wgsl else "false",
+                           "window.__GRIT_WGSL_CAPTURE = true;" if capture_wgsl else "")).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/javascript")
                 self.send_header("Content-Length", str(len(body)))
@@ -87,18 +124,31 @@ def capture(page):
                     self.wfile.write(chunk)
 
         def do_POST(self):
-            if self.path != prefix + "capture" or self.headers.get("Origin") != origin:
+            if self.headers.get("Origin") != origin:
                 return self.send_error(403)
+            path = urllib.parse.urlsplit(self.path).path
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= MAX_SIZE:
-                    return self.send_error(413)
-                save_capture(self.rfile.read(size), target)
+                if path == prefix + "capture":
+                    if not capture_manifest:
+                        return self.send_error(404)
+                    if not 0 < size <= MAX_SIZE:
+                        return self.send_error(413)
+                    save_capture(self.rfile.read(size), manifest_target)
+                    mark("manifest")
+                elif path == prefix + "capture_wgsl":
+                    if not capture_wgsl:
+                        return self.send_error(404)
+                    if not 0 < size <= MAX_WGSL_SIZE:
+                        return self.send_error(413)
+                    save_wgsl(self.rfile.read(size), wgsl_target)
+                    mark("wgsl")
+                else:
+                    return self.send_error(404)
             except (OSError, ValueError, AttributeError):
                 return self.send_error(400)
             self.send_response(204)
             self.end_headers()
-            done.set()
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = "http://127.0.0.1:%d" % server.server_port
@@ -111,8 +161,20 @@ def capture(page):
             server.shutdown()
 
 
-if __name__ == "__main__":
+def main(argv):
+    if not argv:
+        print("usage: export_bake.py <page.html> [--wgsl] [--no-manifest]", file=sys.stderr)
+        return 2
+    page = Path(argv[0]).resolve()
+    flags = set(argv[1:])
+    capture_manifest = "--no-manifest" not in flags
+    capture_wgsl = "--wgsl" in flags
     try:
-        sys.exit(0 if capture(Path(sys.argv[1]).resolve()) else 1)
+        return 0 if capture(page, capture_manifest, capture_wgsl) else 1
     except (OSError, webbrowser.Error) as exc:
-        sys.exit("WebGPU preview unavailable: " + str(exc))
+        print("WebGPU preview unavailable: " + str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

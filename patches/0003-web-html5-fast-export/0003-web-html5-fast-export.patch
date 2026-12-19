@@ -805,7 +805,7 @@ index fa17b6c7c21..a4ac9c140da 100644
  	EditorExport::get_singleton()->add_export_platform(platform);
  }
 diff --git a/platform/web/export/export_plugin.cpp b/platform/web/export/export_plugin.cpp
-index 7b130205a65..165c07c0863 100644
+index 7b130205a65..2c240ce0103 100644
 --- a/platform/web/export/export_plugin.cpp
 +++ b/platform/web/export/export_plugin.cpp
 @@ -32,11 +32,13 @@
@@ -858,7 +858,7 @@ index 7b130205a65..165c07c0863 100644
  	// Replaces HTML string
  	const String str_config = Variant(config).to_json_string();
  	const String custom_head_include = p_preset->get("html/head_include");
-+	if ((int)p_preset->get("webgpu/warmup_mode") != 0) {
++	if ((int)p_preset->get("webgpu/warmup_mode") != 0 || (bool)p_preset->get("webgpu/bake_wgsl")) {
 +		head_include += "<script src=\"grit_warmup_config.js\"></script>\n";
 +		head_include += "<script src=\"grit_warmup.js\"></script>\n";
 +	}
@@ -874,7 +874,7 @@ index 7b130205a65..165c07c0863 100644
  
  	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "variant/extensions_support"), false)); // GDExtension support.
  	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "variant/thread_support"), false, true)); // Thread support (i.e. run with or without COEP/COOP headers).
-@@ -392,27 +410,47 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options)
+@@ -392,27 +410,48 @@ void EditorExportPlatformWeb::get_export_options(List<ExportOption> *r_options)
  	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "progressive_web_app/icon_512x512", PROPERTY_HINT_FILE, "*.png,*.webp,*.svg"), ""));
  	r_options->push_back(ExportOption(PropertyInfo(Variant::COLOR, "progressive_web_app/background_color", PROPERTY_HINT_COLOR_NO_ALPHA), Color()));
  
@@ -886,6 +886,7 @@ index 7b130205a65..165c07c0863 100644
 +	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "webgpu/warmup_mode", PROPERTY_HINT_ENUM, "Disabled,Background,Blocking,Record for Distribution"), 1, true));
 +	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "webgpu/warmup_manifest", PROPERTY_HINT_DIR, ""), "res://warmup"));
 +	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "webgpu/auto_bake_manifest"), true, true));
++	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "webgpu/bake_wgsl"), false, true));
 +	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "webgpu/quality_lean_profile"), false));
  }
  
@@ -935,7 +936,7 @@ index 7b130205a65..165c07c0863 100644
  String EditorExportPlatformWeb::get_os_name() const {
  	return "Web";
  }
-@@ -429,28 +467,23 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
+@@ -429,28 +468,23 @@ bool EditorExportPlatformWeb::has_valid_export_configuration(const Ref<EditorExp
  	return false;
  #else
  
@@ -973,7 +974,7 @@ index 7b130205a65..165c07c0863 100644
  	valid = dvalid || rvalid;
  	r_missing_templates = !valid;
  
-@@ -490,11 +523,111 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
+@@ -490,11 +524,124 @@ List<String> EditorExportPlatformWeb::get_binary_extensions(const Ref<EditorExpo
  	return list;
  }
  
@@ -1014,8 +1015,9 @@ index 7b130205a65..165c07c0863 100644
 +}
 +
 +// A WebGPU device is only available after the packaged game has started.
-+// Run a private preview before finalizing the export inventory.
-+bool _bake_webgpu_manifest(const String &p_page) {
++// Run a private preview before finalizing the export inventory. The preview can
++// capture the pipeline manifest, the project WGSL bake, or both in one run.
++bool _bake_webgpu_preview(const String &p_page, bool p_capture_manifest, bool p_capture_wgsl) {
 +#ifdef MODULE_GRIT_ENABLED
 +	const String python = GritProvisioner::python_for_build();
 +	if (python.is_empty()) {
@@ -1033,16 +1035,22 @@ index 7b130205a65..165c07c0863 100644
 +	args.push_back("-I");
 +	args.push_back(script_path);
 +	args.push_back(ProjectSettings::get_singleton()->globalize_path(p_page));
++	if (p_capture_wgsl) {
++		args.push_back("--wgsl");
++	}
++	if (!p_capture_manifest) {
++		args.push_back("--no-manifest");
++	}
 +	OS *os = OS::get_singleton();
 +	ProcessID pid;
 +	if (os->create_process(python, args, &pid) != OK) {
 +		return false;
 +	}
-+	EditorProgress progress("webgpu_bake", TTR("Recording WebGPU pipelines in the default browser"), 160, true);
++	EditorProgress progress("webgpu_bake", TTR("Capturing WebGPU pipelines and WGSL in the default browser"), 160, true);
 +	const uint64_t start = os->get_ticks_usec();
 +	while (os->is_process_running(pid)) {
 +		const int seconds = (os->get_ticks_usec() - start) / 1000000;
-+		if (seconds >= 160 || progress.step(TTR("Waiting for startup pipelines. Cancel to continue without a bake."), seconds, false)) {
++		if (seconds >= 160 || progress.step(TTR("Waiting for startup shaders. Cancel to continue without a bake."), seconds, false)) {
 +			os->kill(pid);
 +			return false;
 +		}
@@ -1057,6 +1065,12 @@ index 7b130205a65..165c07c0863 100644
 +} // namespace
 +
 +String EditorExportPlatformWeb::get_export_option_warning(const EditorExportPreset *p_preset, const StringName &p_name) const {
++	if (p_name == "webgpu/bake_wgsl") {
++		if (bool(p_preset->get("webgpu/bake_wgsl"))) {
++			return TTR("Captures this project's startup WGSL during export through a temporary local browser preview. Only shaders reached during the preview are baked; everything else falls back to runtime Tint and the persistent cache.");
++		}
++		return String();
++	}
 +	if (p_name != "webgpu/warmup_manifest") {
 +		return String();
 +	}
@@ -1087,7 +1101,7 @@ index 7b130205a65..165c07c0863 100644
  	const String custom_html = p_preset->get("html/custom_html_shell");
  	const bool export_icon = p_preset->get("html/export_icon");
  	const bool pwa = p_preset->get("progressive_web_app/enabled");
-@@ -508,15 +641,18 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -508,15 +655,19 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		return ERR_FILE_BAD_PATH;
  	}
  
@@ -1100,6 +1114,7 @@ index 7b130205a65..165c07c0863 100644
 -		template_path = find_export_template(_get_template_name(extensions, thread_support, p_debug));
 +	const int warmup_mode = (int)p_preset->get("webgpu/warmup_mode");
 +	const String manifest_source = p_preset->get("webgpu/warmup_manifest");
++	const bool bake_wgsl = (bool)p_preset->get("webgpu/bake_wgsl");
 +	PackedStringArray manifests;
 +	if (warmup_mode == 1 || warmup_mode == 2) {
 +		manifests = _warmup_files(manifest_source);
@@ -1113,7 +1128,7 @@ index 7b130205a65..165c07c0863 100644
  	if (!template_path.is_empty() && !FileAccess::exists(template_path)) {
  		add_message(EXPORT_MESSAGE_ERROR, TTR("Prepare Templates"), vformat(TTR("Template file not found: \"%s\"."), template_path));
  		return ERR_FILE_NOT_FOUND;
-@@ -525,7 +661,35 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -525,7 +676,35 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  	// Export pck and shared objects
  	Vector<SharedObject> shared_objects;
  	String pck_path = base_path + ".pck";
@@ -1149,14 +1164,14 @@ index 7b130205a65..165c07c0863 100644
  	if (error != OK) {
  		add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), pck_path));
  		return error;
-@@ -550,6 +714,39 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -550,6 +729,48 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		return error;
  	}
  
-+	// WebGPU pipeline warm-up: ship the replay script, its config and any baked
-+	// per-platform manifests next to the export. The loader picks the manifest by
-+	// platform and the mode from the export preset.
-+	if (warmup_mode != 0) {
++	// WebGPU pipeline warm-up and optional WGSL bake: ship the replay script,
++	// its config and any baked per-platform manifests next to the export. The
++	// loader picks the manifest by platform and the mode from the export preset.
++	if (warmup_mode != 0 || bake_wgsl) {
 +		const String warmup_script = base_dir.path_join("grit_warmup.js");
 +		error = _write_export_text_file(warmup_script, GRIT_WARMUP_JS);
 +		if (error != OK) {
@@ -1185,28 +1200,49 @@ index 7b130205a65..165c07c0863 100644
 +			}
 +		}
 +	}
++	if (bake_wgsl) {
++		// Empty placeholder: the capture preview overwrites this on success, and
++		// the loader quietly falls back to Tint when capture was unavailable.
++		Ref<FileAccess> bake_file = FileAccess::open(base_dir.path_join("grit_wgsl_bake.bin"), FileAccess::WRITE);
++		if (bake_file.is_null()) {
++			add_message(EXPORT_MESSAGE_ERROR, TTR("WebGPU"), TTR("Could not create the WGSL bake file."));
++			return ERR_FILE_CANT_WRITE;
++		}
++	}
 +
  	// Parse generated file sizes (pck and wasm, to help show a meaningful loading bar).
  	Dictionary file_sizes;
  	Ref<FileAccess> f = FileAccess::open(pck_path, FileAccess::READ);
-@@ -607,6 +804,27 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
+@@ -607,6 +828,39 @@ Error EditorExportPlatformWeb::export_project(const Ref<EditorExportPreset> &p_p
  		}
  	}
  
-+	if (warmup_mode != 0) {
++	if (warmup_mode != 0 || bake_wgsl) {
 +		const String portable = "grit_manifest_portable.json.gz";
-+		const bool auto_bake = warmup_mode != 3 && (bool)p_preset->get("webgpu/auto_bake_manifest");
-+		if (auto_bake && !manifests.has(portable) && !manifests.has("grit_manifest_portable.json")) {
-+			if (_bake_webgpu_manifest(p_path) && FileAccess::exists(base_dir.path_join("warmup").path_join(portable))) {
++		const bool auto_bake = warmup_mode != 0 && warmup_mode != 3 && (bool)p_preset->get("webgpu/auto_bake_manifest");
++		const bool want_manifest = auto_bake && !manifests.has(portable) && !manifests.has("grit_manifest_portable.json");
++		const bool want_wgsl = bake_wgsl;
++		bool captured = false;
++		if (want_manifest || want_wgsl) {
++			captured = _bake_webgpu_preview(p_path, want_manifest, want_wgsl);
++		}
++		if (want_manifest) {
++			if (captured && FileAccess::exists(base_dir.path_join("warmup").path_join(portable))) {
 +				manifests.push_back(portable);
 +			} else {
 +				add_message(EXPORT_MESSAGE_WARNING, TTR("WebGPU"), TTR("Automatic browser capture unavailable or cancelled. Export continues with supplied manifests and local pipeline learning."));
 +			}
 +		}
++		if (want_wgsl) {
++			const String bake_path = base_dir.path_join("grit_wgsl_bake.bin");
++			if (!captured || !FileAccess::exists(bake_path) || FileAccess::get_size(bake_path) <= 0) {
++				add_message(EXPORT_MESSAGE_WARNING, TTR("WebGPU"), TTR("WGSL bake capture unavailable or cancelled. Export continues without baked WGSL."));
++			}
++		}
 +		const String warmup_config = base_dir.path_join("grit_warmup_config.js");
-+		const String mode_name = warmup_mode == 3 ? "record" : (warmup_mode == 2 ? "block" : "background");
-+		const String config = vformat("window.__GRIT_WARMUP_CONFIG = {mode: \"%s\", manifest: \"warmup/\", files: %s, build: \"%s-%s\"};\n",
-+				mode_name, Variant(manifests).to_json_string(), OS::get_singleton()->get_unix_time(), OS::get_singleton()->get_ticks_usec());
++		const String mode_name = warmup_mode == 3 ? "record" : (warmup_mode == 2 ? "block" : (warmup_mode == 1 ? "background" : "off"));
++		const String config = vformat("window.__GRIT_WARMUP_CONFIG = {mode: \"%s\", manifest: \"warmup/\", files: %s, build: \"%s-%s\", wgsl_bake: %s};\n",
++				mode_name, Variant(manifests).to_json_string(), OS::get_singleton()->get_unix_time(), OS::get_singleton()->get_ticks_usec(), bake_wgsl ? "true" : "false");
 +		error = _write_export_text_file(warmup_config, config);
 +		if (error != OK) {
 +			add_message(EXPORT_MESSAGE_ERROR, TTR("Export"), vformat(TTR("Could not write file: \"%s\"."), warmup_config));
@@ -1327,15 +1363,16 @@ index 00000000000..b2725010989
 +};
 diff --git a/platform/web/export/grit_warmup.js b/platform/web/export/grit_warmup.js
 new file mode 100644
-index 00000000000..77613515d2e
+index 00000000000..eeb8067c6ee
 --- /dev/null
 +++ b/platform/web/export/grit_warmup.js
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,555 @@
 +/*
 + * Grit pipeline warm-up for Godot web exports.
 + *
 + * Bakes:  python3 tools/webgpu_pipeline_warmup/bake_manifest.py ...  (per platform)
 + * Ships:  grit_manifest_<win|mac>.json.gz next to index.html
++ *         grit_wgsl_bake.bin (optional export-time per-project WGSL bake)
 + *
 + * URL switches:
 + *   ?warmup=record       capture a fresh, downloadable target manifest
@@ -1350,6 +1387,8 @@ index 00000000000..77613515d2e
 +
 +  function query(name){ try { return new URLSearchParams(location.search).get(name); } catch (e) { return null; } }
 +  const CFG = window.__GRIT_WARMUP_CONFIG || {};
++  const wgslBake = !!CFG.wgsl_bake;
++  let wgslReady = null;
 +  function platformTag(){
 +    const ua = navigator.userAgent || '';
 +    var os = 'unknown';
@@ -1482,10 +1521,83 @@ index 00000000000..77613515d2e
 +    else document.addEventListener('DOMContentLoaded', () => document.body.appendChild(button), { once: true });
 +  }
 +
++  // Compact binary format shared with export_bake.py / the driver capture:
++  // "GWSL" magic, version, count, then sorted { hash_hi, hash_lo, len, wgsl }.
++  function wgslBakeBlob() {
++    const map = window.__gritWgslCapture || {};
++    const encoder = new TextEncoder();
++    const entries = [];
++    let size = 12;
++    for (const rawKey of Object.keys(map).sort()) {
++      if (!Object.prototype.hasOwnProperty.call(map, rawKey)) continue;
++      const key = rawKey.toLowerCase().padStart(16, '0');
++      const bytes = encoder.encode(map[rawKey]);
++      entries.push([key, bytes]);
++      size += 12 + bytes.length;
++    }
++    const buffer = new ArrayBuffer(size);
++    const view = new DataView(buffer);
++    const bytes = new Uint8Array(buffer);
++    view.setUint32(0, 0x4c535747, true); // "GWSL"
++    view.setUint16(4, 1, true);
++    view.setUint16(6, 0, true);
++    view.setUint32(8, entries.length, true);
++    let offset = 12;
++    for (const [key, data] of entries) {
++      view.setUint32(offset, parseInt(key.slice(0, 8), 16) >>> 0, true);
++      view.setUint32(offset + 4, parseInt(key.slice(8, 16), 16) >>> 0, true);
++      view.setUint32(offset + 8, data.length, true);
++      bytes.set(data, offset + 12);
++      offset += 12 + data.length;
++    }
++    return new Blob([buffer], { type: 'application/octet-stream' });
++  }
++
++  async function compressedCapture(blob) {
++    if (typeof CompressionStream === 'undefined') return blob;
++    try {
++      return await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();
++    } catch (e) { return blob; }
++  }
++
++  async function loadWgslBake() {
++    const map = Object.create(null);
++    window.__GRIT_WGSL_BAKE = map;
++    try {
++      const build = CFG.build ? ('?b=' + encodeURIComponent(CFG.build)) : '';
++      const response = await fetch('grit_wgsl_bake.bin' + build);
++      if (!response.ok) return map;
++      let data = new Uint8Array(await response.arrayBuffer());
++      if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
++        if (typeof DecompressionStream === 'undefined') return map;
++        data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
++      }
++      if (data.length < 12) return map;
++      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
++      if (view.getUint32(0, true) !== 0x4c535747 || view.getUint16(4, true) !== 1) return map;
++      const count = view.getUint32(8, true);
++      const decoder = new TextDecoder();
++      let offset = 12;
++      for (let i = 0; i < count; i++) {
++        if (offset + 12 > data.length) break;
++        const hi = view.getUint32(offset, true), lo = view.getUint32(offset + 4, true);
++        const length = view.getUint32(offset + 8, true);
++        offset += 12;
++        if (offset + length > data.length) break;
++        map[hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0')] = decoder.decode(data.subarray(offset, offset + length));
++        offset += length;
++      }
++      if (count) console.log('[GRIT-WARMUP] loaded ' + Object.keys(map).length + ' baked WGSL modules');
++    } catch (e) { console.log('[GRIT-WARMUP] baked WGSL unavailable: ' + e); }
++    return map;
++  }
++
 +  // Only the editor's temporary loopback page sets capture mode. The game
 +  // has to render before WebGPU can provide concrete pipeline descriptors.
 +  function captureStartup(cache) {
 +    if (location.hostname !== '127.0.0.1') return;
++    const wantManifest = CFG.capture_manifest !== false;
++    const wantWgsl = !!CFG.capture_wgsl;
 +    let previous = -1, quiet = 0;
 +    const start = performance.now();
 +    const timer = setInterval(async () => {
@@ -1498,8 +1610,15 @@ index 00000000000..77613515d2e
 +      if (elapsed < 120000 && (document.getElementById('status') || quiet < 5)) return;
 +      clearInterval(timer);
 +      try {
-+        const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
-+        if (!response.ok) throw new Error('HTTP ' + response.status);
++        if (wantWgsl) {
++          const blob = await compressedCapture(wgslBakeBlob());
++          const response = await fetch('capture_wgsl', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
++          if (!response.ok) throw new Error('WGSL HTTP ' + response.status);
++        }
++        if (wantManifest) {
++          const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
++          if (!response.ok) throw new Error('HTTP ' + response.status);
++        }
 +        const message = new Blob(['WebGPU capture complete. You can close this tab.'], { type: 'text/plain' });
 +        location.replace(URL.createObjectURL(message));
 +      } catch (e) { console.log('[GRIT-WARMUP] editor capture failed: ' + e); }
@@ -1775,30 +1894,40 @@ index 00000000000..77613515d2e
 +    if (typeof GPUAdapter === 'undefined' || !GPUAdapter.prototype) { setTimeout(installAdapter, 10); return; }
 +    if (GPUAdapter.prototype.__grit_wrapped) return;
 +    const orig = GPUAdapter.prototype.requestDevice;
-+    GPUAdapter.prototype.requestDevice = function() {
++    function request(adapter, args) {
 +      const m = mode();
-+      if (m === 'off') return orig.apply(this, arguments);
-+      const p = orig.apply(this, arguments);
++      if (m === 'off') return orig.apply(adapter, args);
++      const p = orig.apply(adapter, args);
 +      if (m === 'background' || m === 'record') {
 +        p.then(function(dev){ replay(dev).catch(function(e){ console.log('[GRIT-WARMUP] replay error: ' + e); }); });
 +        return p;
 +      }
 +      console.log('[GRIT-WARMUP] ' + m + ' mode: delaying engine start until warm-up completes');
 +      return p.then(function(dev){ return replay(dev).then(function(){ return dev; }, function(err){ console.log('[GRIT-WARMUP] replay failed: ' + err); return dev; }); });
++    }
++    GPUAdapter.prototype.requestDevice = function() {
++      const adapter = this, args = arguments;
++      if (!wgslReady) return request(adapter, args);
++      return wgslReady.then(function(){ return request(adapter, args); });
 +    };
 +    GPUAdapter.prototype.__grit_wrapped = true;
 +    console.log('[GRIT-WARMUP] adapter patch installed (mode=' + mode() + ', manifest=' + MANIFEST_URL + ')');
 +  }
++  if (wgslBake) {
++    wgslReady = loadWgslBake();
++  }
 +  if (mode() !== 'off') {
 +    installDevicePatches();
++  } else if (wgslBake) {
++    installAdapter();
 +  }
 +})();
 diff --git a/platform/web/export/grit_warmup.js.gen.h b/platform/web/export/grit_warmup.js.gen.h
 new file mode 100644
-index 00000000000..09720fc39bb
+index 00000000000..74d1c8a22be
 --- /dev/null
 +++ b/platform/web/export/grit_warmup.js.gen.h
-@@ -0,0 +1,595 @@
+@@ -0,0 +1,749 @@
 +/**************************************************************************/
 +/*  grit_warmup.js.gen.h                                                  */
 +/**************************************************************************/
@@ -1812,6 +1941,7 @@ index 00000000000..09720fc39bb
 + *
 + * Bakes:  python3 tools/webgpu_pipeline_warmup/bake_manifest.py ...  (per platform)
 + * Ships:  grit_manifest_<win|mac>.json.gz next to index.html
++ *         grit_wgsl_bake.bin (optional export-time per-project WGSL bake)
 + *
 + * URL switches:
 + *   ?warmup=record       capture a fresh, downloadable target manifest
@@ -1826,6 +1956,8 @@ index 00000000000..09720fc39bb
 +
 +  function query(name){ try { return new URLSearchParams(location.search).get(name); } catch (e) { return null; } }
 +  const CFG = window.__GRIT_WARMUP_CONFIG || {};
++  const wgslBake = !!CFG.wgsl_bake;
++  let wgslReady = null;
 +  function platformTag(){
 +    const ua = navigator.userAgent || '';
 +    var os = 'unknown';
@@ -1958,10 +2090,83 @@ index 00000000000..09720fc39bb
 +    else document.addEventListener('DOMContentLoaded', () => document.body.appendChild(button), { once: true });
 +  }
 +
++  // Compact binary format shared with export_bake.py / the driver capture:
++  // "GWSL" magic, version, count, then sorted { hash_hi, hash_lo, len, wgsl }.
++  function wgslBakeBlob() {
++    const map = window.__gritWgslCapture || {};
++    const encoder = new TextEncoder();
++    const entries = [];
++    let size = 12;
++    for (const rawKey of Object.keys(map).sort()) {
++      if (!Object.prototype.hasOwnProperty.call(map, rawKey)) continue;
++      const key = rawKey.toLowerCase().padStart(16, '0');
++      const bytes = encoder.encode(map[rawKey]);
++      entries.push([key, bytes]);
++      size += 12 + bytes.length;
++    }
++    const buffer = new ArrayBuffer(size);
++    const view = new DataView(buffer);
++    const bytes = new Uint8Array(buffer);
++    view.setUint32(0, 0x4c535747, true); // "GWSL"
++    view.setUint16(4, 1, true);
++    view.setUint16(6, 0, true);
++    view.setUint32(8, entries.length, true);
++    let offset = 12;
++    for (const [key, data] of entries) {
++      view.setUint32(offset, parseInt(key.slice(0, 8), 16) >>> 0, true);
++      view.setUint32(offset + 4, parseInt(key.slice(8, 16), 16) >>> 0, true);
++      view.setUint32(offset + 8, data.length, true);
++      bytes.set(data, offset + 12);
++      offset += 12 + data.length;
++    }
++    return new Blob([buffer], { type: 'application/octet-stream' });
++  }
++
++  async function compressedCapture(blob) {
++    if (typeof CompressionStream === 'undefined') return blob;
++    try {
++      return await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();
++    } catch (e) { return blob; }
++  }
++
++  async function loadWgslBake() {
++    const map = Object.create(null);
++    window.__GRIT_WGSL_BAKE = map;
++    try {
++      const build = CFG.build ? ('?b=' + encodeURIComponent(CFG.build)) : '';
++      const response = await fetch('grit_wgsl_bake.bin' + build);
++      if (!response.ok) return map;
++      let data = new Uint8Array(await response.arrayBuffer());
++      if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
++        if (typeof DecompressionStream === 'undefined') return map;
++        data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
++      }
++      if (data.length < 12) return map;
++      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
++      if (view.getUint32(0, true) !== 0x4c535747 || view.getUint16(4, true) !== 1) return map;
++      const count = view.getUint32(8, true);
++      const decoder = new TextDecoder();
++      let offset = 12;
++      for (let i = 0; i < count; i++) {
++        if (offset + 12 > data.length) break;
++        const hi = view.getUint32(offset, true), lo = view.getUint32(offset + 4, true);
++        const length = view.getUint32(offset + 8, true);
++        offset += 12;
++        if (offset + length > data.length) break;
++        map[hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0')] = decoder.decode(data.subarray(offset, offset + length));
++        offset += length;
++      }
++      if (count) console.log('[GRIT-WARMUP] loaded ' + Object.keys(map).length + ' baked WGSL modules');
++    } catch (e) { console.log('[GRIT-WARMUP] baked WGSL unavailable: ' + e); }
++    return map;
++  }
++
 +  // Only the editor's temporary loopback page sets capture mode. The game
 +  // has to render before WebGPU can provide concrete pipeline descriptors.
 +  function captureStartup(cache) {
 +    if (location.hostname !== '127.0.0.1') return;
++    const wantManifest = CFG.capture_manifest !== false;
++    const wantWgsl = !!CFG.capture_wgsl;
 +    let previous = -1, quiet = 0;
 +    const start = performance.now();
 +    const timer = setInterval(async () => {
@@ -1974,8 +2179,15 @@ index 00000000000..09720fc39bb
 +      if (elapsed < 120000 && (document.getElementById('status') || quiet < 5)) return;
 +      clearInterval(timer);
 +      try {
-+        const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
-+        if (!response.ok) throw new Error('HTTP ' + response.status);
++        if (wantWgsl) {
++          const blob = await compressedCapture(wgslBakeBlob());
++          const response = await fetch('capture_wgsl', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
++          if (!response.ok) throw new Error('WGSL HTTP ' + response.status);
++        }
++        if (wantManifest) {
++          const response = await fetch('capture', { method: 'POST', body: JSON.stringify(snapshot(cache)) });
++          if (!response.ok) throw new Error('HTTP ' + response.status);
++        }
 +        const message = new Blob(['WebGPU capture complete. You can close this tab.'], { type: 'text/plain' });
 +        location.replace(URL.createObjectURL(message));
 +      } catch (e) { console.log('[GRIT-WARMUP] editor capture failed: ' + e); }
@@ -2251,25 +2463,34 @@ index 00000000000..09720fc39bb
 +    if (typeof GPUAdapter === 'undefined' || !GPUAdapter.prototype) { setTimeout(installAdapter, 10); return; }
 +    if (GPUAdapter.prototype.__grit_wrapped) return;
 +    const orig = GPUAdapter.prototype.requestDevice;
-+    GPUAdapter.prototype.requestDevice = function() {
++    function request(adapter, args) {
 +      const m = mode();
-+      if (m === 'off') return orig.apply(this, arguments);
-+      const p = orig.apply(this, arguments);
++      if (m === 'off') return orig.apply(adapter, args);
++      const p = orig.apply(adapter, args);
 +      if (m === 'background' || m === 'record') {
 +        p.then(function(dev){ replay(dev).catch(function(e){ console.log('[GRIT-WARMUP] replay error: ' + e); }); });
 +        return p;
 +      }
 +      console.log('[GRIT-WARMUP] ' + m + ' mode: delaying engine start until warm-up completes');
 +      return p.then(function(dev){ return replay(dev).then(function(){ return dev; }, function(err){ console.log('[GRIT-WARMUP] replay failed: ' + err); return dev; }); });
++    }
++    GPUAdapter.prototype.requestDevice = function() {
++      const adapter = this, args = arguments;
++      if (!wgslReady) return request(adapter, args);
++      return wgslReady.then(function(){ return request(adapter, args); });
 +    };
 +    GPUAdapter.prototype.__grit_wrapped = true;
 +    console.log('[GRIT-WARMUP] adapter patch installed (mode=' + mode() + ', manifest=' + MANIFEST_URL + ')');
 +  }
++  if (wgslBake) {
++    wgslReady = loadWgslBake();
++  }
 +  if (mode() !== 'off') {
 +    installDevicePatches();
++  } else if (wgslBake) {
++    installAdapter();
 +  }
 +})();
-+
 +)GRITWARMUP";
 +
 +static const char *const GRIT_BAKE_PY = R"GRITBAKE(
@@ -2287,6 +2508,20 @@ index 00000000000..09720fc39bb
 +import webbrowser
 +
 +MAX_SIZE = 64 * 1024 * 1024
++MAX_WGSL_SIZE = 512 * 1024 * 1024
++
++
++def _atomic_write(target, writer):
++    target.parent.mkdir(exist_ok=True)
++    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
++        tmp = Path(out.name)
++        writer(out)
++    try:
++        tmp.chmod(target.parent.stat().st_mode & 0o644)
++        os.replace(tmp, target)
++    finally:
++        if tmp.exists():
++            tmp.unlink()
 +
 +
 +def save_capture(body, target):
@@ -2299,29 +2534,49 @@ index 00000000000..09720fc39bb
 +    # These are portable WebGPU descriptors. Do not copy the host's OS tag,
 +    # adapter information, user agent or any GPU driver binaries.
 +    data["meta"] = {"portable": True}
-+    target.parent.mkdir(exist_ok=True)
-+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
-+        tmp = Path(out.name)
-+    try:
-+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as out:
-+            json.dump(data, out, separators=(",", ":"), ensure_ascii=False)
-+        tmp.chmod(target.parent.parent.stat().st_mode & 0o644)
-+        os.replace(tmp, target)
-+    finally:
-+        if tmp.exists():
-+            tmp.unlink()
++    def write(out):
++        with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=3, mtime=0) as gz:
++            gz.write(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
++    _atomic_write(target, write)
 +
 +
-+def capture(page):
++def save_wgsl(data, target):
++    # The browser sends a gzip-compressed "GWSL" binary table when available,
++    # or the uncompressed table when CompressionStream is unavailable.
++    if len(data) < 12 or not (data[:2] == b"\x1f\x8b" or data[:4] == b"GWSL"):
++        raise ValueError("bad WGSL bake")
++    def write(out):
++        out.write(data)
++    _atomic_write(target, write)
++
++
++def capture(page, capture_manifest=True, capture_wgsl=False):
++    if not capture_manifest and not capture_wgsl:
++        return False
 +    done = threading.Event()
++    lock = threading.Lock()
++    wanted = set()
++    received = set()
++    if capture_manifest:
++        wanted.add("manifest")
++    if capture_wgsl:
++        wanted.add("wgsl")
++
++    def mark(kind):
++        with lock:
++            received.add(kind)
++            if wanted <= received:
++                done.set()
++
 +    prefix = "/" + secrets.token_hex(24) + "/"
 +    base = page.stem
 +    files = {base + suffix for suffix in (
 +        ".html", ".js", ".loader.js", ".engine.js", ".pck", ".wasm", ".png",
 +        ".icon.png", ".apple-touch-icon.png", ".audio.worklet.js",
 +        ".audio.position.worklet.js", ".worker.js")}
-+    files.update(("grit_warmup.js", "grit_warmup_config.js", page.name))
-+    target = page.parent / "warmup" / "grit_manifest_portable.json.gz"
++    files.update(("grit_warmup.js", "grit_warmup_config.js", "grit_wgsl_bake.bin", page.name))
++    manifest_target = page.parent / "warmup" / "grit_manifest_portable.json.gz"
++    wgsl_target = page.parent / "grit_wgsl_bake.bin"
 +
 +    class Handler(http.server.BaseHTTPRequestHandler):
 +        def log_message(self, *args):
@@ -2341,7 +2596,10 @@ index 00000000000..09720fc39bb
 +                return self.send_error(404)
 +            if name == "grit_warmup_config.js":
 +                # Only this temporary loopback page can submit a recording.
-+                body = b'window.__GRIT_WARMUP_CONFIG = {mode:"capture"};'
++                body = ('window.__GRIT_WARMUP_CONFIG = {mode:"capture", capture_manifest:%s, capture_wgsl:%s};%s'
++                        % ("true" if capture_manifest else "false",
++                           "true" if capture_wgsl else "false",
++                           "window.__GRIT_WGSL_CAPTURE = true;" if capture_wgsl else "")).encode()
 +                self.send_response(200)
 +                self.send_header("Content-Type", "application/javascript")
 +                self.send_header("Content-Length", str(len(body)))
@@ -2362,18 +2620,31 @@ index 00000000000..09720fc39bb
 +                    self.wfile.write(chunk)
 +
 +        def do_POST(self):
-+            if self.path != prefix + "capture" or self.headers.get("Origin") != origin:
++            if self.headers.get("Origin") != origin:
 +                return self.send_error(403)
++            path = urllib.parse.urlsplit(self.path).path
 +            try:
 +                size = int(self.headers.get("Content-Length", "0"))
-+                if not 0 < size <= MAX_SIZE:
-+                    return self.send_error(413)
-+                save_capture(self.rfile.read(size), target)
++                if path == prefix + "capture":
++                    if not capture_manifest:
++                        return self.send_error(404)
++                    if not 0 < size <= MAX_SIZE:
++                        return self.send_error(413)
++                    save_capture(self.rfile.read(size), manifest_target)
++                    mark("manifest")
++                elif path == prefix + "capture_wgsl":
++                    if not capture_wgsl:
++                        return self.send_error(404)
++                    if not 0 < size <= MAX_WGSL_SIZE:
++                        return self.send_error(413)
++                    save_wgsl(self.rfile.read(size), wgsl_target)
++                    mark("wgsl")
++                else:
++                    return self.send_error(404)
 +            except (OSError, ValueError, AttributeError):
 +                return self.send_error(400)
 +            self.send_response(204)
 +            self.end_headers()
-+            done.set()
 +
 +    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
 +        origin = "http://127.0.0.1:%d" % server.server_port
@@ -2386,11 +2657,23 @@ index 00000000000..09720fc39bb
 +            server.shutdown()
 +
 +
-+if __name__ == "__main__":
++def main(argv):
++    if not argv:
++        print("usage: export_bake.py <page.html> [--wgsl] [--no-manifest]", file=sys.stderr)
++        return 2
++    page = Path(argv[0]).resolve()
++    flags = set(argv[1:])
++    capture_manifest = "--no-manifest" not in flags
++    capture_wgsl = "--wgsl" in flags
 +    try:
-+        sys.exit(0 if capture(Path(sys.argv[1]).resolve()) else 1)
++        return 0 if capture(page, capture_manifest, capture_wgsl) else 1
 +    except (OSError, webbrowser.Error) as exc:
-+        sys.exit("WebGPU preview unavailable: " + str(exc))
++        print("WebGPU preview unavailable: " + str(exc), file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv[1:]))
 +)GRITBAKE";
 +
 +#endif // GRIT_WARMUP_JS_GEN_H

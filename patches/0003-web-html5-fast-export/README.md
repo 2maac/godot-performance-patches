@@ -274,6 +274,16 @@ manifest for WebGPU browsers on macOS, Windows and Linux. Missing captures
 fall back to browser-side learning. See the [warm-up guide](../../tools/webgpu_pipeline_warmup/README.md)
 for additional scenes and optional target overrides.
 
+The same preview can bake the project's remaining runtime-translated WGSL via
+the opt-in `webgpu/bake_wgsl` preset option. Only stages that needed Tint or
+the persistent cache are captured; they are encoded as a sorted binary `GWSL`
+table, gzip-compressed in the browser and written to `grit_wgsl_bake.bin` next
+to the HTML (not into the PCK). The warm-up loader loads it before device
+creation, so the driver can serve WGSL synchronously without Tint. It works
+with warm-up disabled and reuses the manifest preview when both options are
+enabled; capture failure or a missing/corrupt sidecar falls back to the
+normal runtime path. See the warm-up guide for the format and measurements.
+
 **HTML5 Fast template build** — what `tools/grit_build.py` runs per project (release shown; the
 helper also appends `threads=yes|no` and any `GRIT_*` extras):
 

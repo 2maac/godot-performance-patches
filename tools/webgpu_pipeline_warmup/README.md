@@ -225,6 +225,8 @@ or by hand-editing `index.html`. The Web export panel gains a "WebGPU" section:
 |---|---|---|
 | `webgpu/warmup_mode` | `Disabled` / `Background` / `Blocking` (default `Background`) | background = engine boots while pipelines compile; blocking = delay engine start until all manifest pipelines are compiled; disabled = baseline |
 | `webgpu/warmup_manifest` | directory path, default `res://warmup` | files in it (e.g. `grit_manifest_win.json.gz`, `grit_manifest_mac.json.gz`) are copied to `<export>/warmup/`; the loader picks one by platform |
+| `webgpu/auto_bake_manifest` | bool, default `true` | capture a startup pipeline manifest from a temporary local browser preview during export |
+| `webgpu/bake_wgsl` | bool, default `false` | capture this project's runtime-translated WGSL shader stages during the same export preview and ship them as a compact compressed sidecar |
 | `webgpu/quality_lean_profile` | bool | for exports using project settings for quality: overrides MSAA/TAA/FXAA/scaling-mode/directional+positional soft-shadow quality to lean values while packing the PCK (restored immediately after) |
 
 On export the plugin writes `<export>/grit_warmup.js`,
@@ -232,6 +234,29 @@ On export the plugin writes `<export>/grit_warmup.js`,
 both scripts into the HTML `<head>` before the engine starts. URL switches still
 win over the preset: `?warmup=block`, `?warmup=background`, `?warmup=0`,
 `?warmup_manifest=<file>`.
+
+### Export-time project WGSL bake
+
+`webgpu/bake_wgsl` removes the remaining cold-start Tint work for project
+material/scene shader variants. It works even with warm-up disabled, and
+reuses the warm-up preview when both options are on (one browser run).
+
+During the preview the driver exposes only stages that actually needed Tint or
+the persistent cache — built-in entries already in the template's precompile
+table are not duplicated. The capture page encodes them as a sorted binary
+`GWSL` table (`uint64` SPIR-V hash, length-prefixed WGSL), gzip-compresses it
+with `CompressionStream`, and POSTs it to the loopback helper, which writes
+`<export>/grit_wgsl_bake.bin`. On game load the existing warm-up loader fetches
+that file (build-stamped cache-buster), inflates it and fills a JS hash map
+before WebGPU device creation, so the driver can serve WGSL synchronously
+without Tint. A missing, empty or corrupt bake is silently ignored and the
+normal Tint/persistent-cache path runs; export never fails because capture was
+unavailable. Like the manifest bake, coverage is startup shaders reached during
+the preview; shaders loaded only after Play still use Tint.
+
+The sidecar is deliberately outside the PCK and ~5-6x smaller than its raw
+WGSL on typical tests: a minimal Forward+ scene's 21 remaining modules
+(877 KB raw) compress to 156 KB, with the template's PCK and wasm unchanged.
 
 Bake per platform into the project's `res://warmup/` folder with the CDP tooling
 above (or add a `warmup/` step to CI). The engine changes live in the web export
@@ -410,6 +435,4 @@ If you see `WebGPU device lost` in Firefox on Windows, check `about:config` for
 a stray `dom.webgpu.wgpu-backend=vulkan` and remove it; if the GPU process is
 killed with `Killing GPU process due to IPC reply timeout` instead, the page
 window was probably occluded/backgrounded during heavy shader compilation.
-
-
 

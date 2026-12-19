@@ -20160,10 +20160,10 @@ index 00000000000..ba3e07c44e6
 +Each phase is independent and can be shipped separately.
 diff --git a/webgpu/notes/precompile_specialized_to_wgsl.md b/webgpu/notes/precompile_specialized_to_wgsl.md
 new file mode 100644
-index 00000000000..1972c761f8b
+index 00000000000..26770d3043a
 --- /dev/null
 +++ b/webgpu/notes/precompile_specialized_to_wgsl.md
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,455 @@
 +# Build-Time WGSL Precompilation for Specialized Shaders via `override` Constants
 +
 +> **2026-12-19 update (current Forward+ state).** The Tint override path is now
@@ -20191,10 +20191,18 @@ index 00000000000..1972c761f8b
 +>
 +> Material-specific Forward+ scene shaders still take Tint on a cold load
 +> (about 0.7 s in the test; the default-material scene shaders included),
-+> because their material code is only known per project. Full WGSL coverage of
-+> those would need an export-time per-project bake; the earlier PCK shader bake
-+> was removed for size/startup reasons. The 2026-11-29 note below is retained
-+> as history (Forward Mobile web is not built).
++> because their material code is only known per project. The opt-in export
++> setting `webgpu/bake_wgsl` now covers those startup stages: the existing
++> local WebGPU preview captures only Tint/persistent-cache results into a
++> sorted binary table gzipped in the browser and shipped outside the PCK as
++> `grit_wgsl_bake.bin`. The loader fills `window.__GRIT_WGSL_BAKE` before
++> WebGPU device creation, so the driver can serve WGSL synchronously. In the
++> same test 21 modules (877 KB raw) compressed to 156 KB, cold
++> time-to-ready fell from 2375 ms to 1593 ms with Tint 767 → 0 ms (21 baked
++> hits, 0 errors); warm reload stayed ~600 ms. Coverage is startup-only like
++> the warm-up manifest; the old PCK-contained shader bake remains removed.
++> The 2026-11-29 note below is retained as history (Forward Mobile web is not
++> built).
 +
 +> **2026-11-29 update (current state).** This note documents the original
 +> **naga** implementation. Naga was replaced by Tint in the 4.6.2→4.8 migration
