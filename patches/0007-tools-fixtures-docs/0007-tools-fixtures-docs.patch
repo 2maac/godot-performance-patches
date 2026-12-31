@@ -5727,6 +5727,89 @@ index 00000000000..3c23795045a
 +}
 +
 +} // namespace TestEditorExportPresetKey
+diff --git a/tests/scene/test_control.cpp b/tests/scene/test_control.cpp
+index ffadcbfc4ad..a0747dedea3 100644
+--- a/tests/scene/test_control.cpp
++++ b/tests/scene/test_control.cpp
+@@ -33,10 +33,14 @@
+ TEST_FORCE_LINK(test_control)
+ 
+ #include "core/input/input_map.h" // IWYU pragma: keep // Used by `SEND_GUI_ACTION` macro.
++#include "core/object/callable_mp.h"
+ #include "scene/2d/node_2d.h"
+ #include "scene/gui/control.h"
++#include "scene/gui/graph_edit.h"
++#include "scene/gui/graph_node.h"
+ #include "scene/main/scene_tree.h"
+ #include "scene/main/window.h"
++#include "servers/text/text_server.h"
+ #include "tests/display_server_mock.h"
+ #include "tests/signal_watcher.h"
+ 
+@@ -1285,4 +1289,63 @@ TEST_CASE("[SceneTree][Control] Grow direction") {
+ 	memdelete(test_control);
+ }
+ 
++namespace {
++
++class OversamplingTestControl : public Control {
++public:
++	double drawn_oversampling = -1.0;
++
++	void _on_draw() {
++		drawn_oversampling = TextServer::get_current_drawn_item_oversampling();
++	}
++
++	OversamplingTestControl() {
++		connect(SceneStringName(draw), callable_mp(this, &OversamplingTestControl::_on_draw));
++	}
++};
++
++} // namespace
++
++TEST_CASE("[SceneTree][Control] Oversampling with scale follows parent scale changes") {
++	Control *parent = memnew(Control);
++	OversamplingTestControl *child = memnew(OversamplingTestControl);
++	parent->add_child(child);
++	SceneTree::get_singleton()->get_root()->add_child(parent);
++
++	parent->set_oversampling_with_scale(CanvasItem::OVERSAMPLING_WITH_SCALE_ENABLED);
++	SceneTree::get_singleton()->process(0);
++	const double initial_oversampling = child->drawn_oversampling;
++	REQUIRE(initial_oversampling > 0.0);
++
++	parent->set_scale(Vector2(2.0, 2.0));
++	SceneTree::get_singleton()->process(0);
++	CHECK(child->drawn_oversampling == doctest::Approx(initial_oversampling * 2.0));
++
++	parent->set_scale(Vector2(0.5, 0.5));
++	SceneTree::get_singleton()->process(0);
++	CHECK(child->drawn_oversampling == doctest::Approx(initial_oversampling * 0.5));
++
++	memdelete(parent);
++}
++
++TEST_CASE("[SceneTree][Control] Oversampling follows GraphEdit zoom") {
++	GraphEdit *graph = memnew(GraphEdit);
++	GraphNode *node = memnew(GraphNode);
++	OversamplingTestControl *child = memnew(OversamplingTestControl);
++	node->add_child(child);
++	graph->add_child(node);
++	SceneTree::get_singleton()->get_root()->add_child(graph);
++
++	graph->set_oversampling_with_scale(CanvasItem::OVERSAMPLING_WITH_SCALE_ENABLED);
++	SceneTree::get_singleton()->process(0);
++	const double initial_oversampling = child->drawn_oversampling;
++	REQUIRE(initial_oversampling > 0.0);
++
++	graph->set_zoom(2.0);
++	SceneTree::get_singleton()->process(0);
++	CHECK(child->drawn_oversampling == doctest::Approx(initial_oversampling * 2.0));
++
++	memdelete(graph);
++}
++
+ } // namespace TestControl
 diff --git a/tools/build-editor.cmd b/tools/build-editor.cmd
 new file mode 100644
 index 00000000000..f1c220fdfaa

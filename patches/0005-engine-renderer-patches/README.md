@@ -1,8 +1,8 @@
 # 0005-engine-renderer-patches — engine, renderer, editor and PCK patches
 
 **Layer paths:** `patches/0005-engine-renderer-patches/` (this directory)
-**Files covered:** 171 listed paths, of which 164 currently differ from upstream (20 added,
-135 modified, 9 deleted) and 7 are listed but are byte-identical to upstream (see §3):
+**Files covered:** 173 listed paths, of which 166 currently differ from upstream (20 added,
+137 modified, 9 deleted) and 7 are listed but are byte-identical to upstream (see §3):
 `editor/export/shader_baker/shader_baker_export_plugin.cpp`,
 `...plugin.h`, `editor/shader/shader_baker/SCsub`, `effects/tone_mapper.cpp`,
 `forward_mobile/scene_forward_mobile{,_inc}.glsl`,
@@ -80,7 +80,7 @@ The driver (layer `0004`) implements interfaces declared here. The additions (al
 Design rule: every trait is optional with a safe default; only the WebGPU driver overrides it, so
 native behaviour is unchanged unless the feature is explicitly used.
 
-## 3. File map (grouped; 182 paths)
+## 3. File map (grouped; 173 paths)
 
 **Top-level build files**
 `SConstruct`, `methods.py`, `core/SCsub` (generated-encryption-key target), `editor/shader/shader_baker/SCsub` (listed, unmodified), `platform/linuxbsd/SCsub`, `platform/windows/SCsub`, `platform/linuxbsd/grit_glibc_compat.c`, `main/main_builders.py`.
@@ -120,7 +120,8 @@ editor's C# build system: `BuildDiagnostic`, `BuildInfo`, `BuildManager`, `Build
 
 **scene/**
 `scene/3d/physics/soft_body_3d.cpp`, `scene/gui/color_picker.{cpp,h}`,
-`scene/gui/file_dialog.{cpp,h}`, `scene/main/viewport.{cpp,h}` (MABA mode + render-scale switch),
+`scene/gui/file_dialog.{cpp,h}`, `scene/main/canvas_item.{cpp,h}` (oversampling with parent scale),
+`scene/main/viewport.{cpp,h}` (MABA mode + render-scale switch),
 `scene/resources/compressed_texture.cpp`.
 
 **servers/**
@@ -1680,6 +1681,26 @@ Windows-only defects surfaced:
 With those two fixes the Windows MinGW editor builds and a `Windows Fast` export produces a
 runnable `Game.exe` (evidence in [`../0007-tools-fixtures-docs/README.md`](../0007-tools-fixtures-docs/README.md) §2.8).
 
+### 8.8 CanvasItem oversampling with parent scale
+
+`CanvasItem.oversampling_with_scale` previously refreshed only when the item's own local transform
+changed. `GraphEdit` zooms by scaling each `GraphElement`; the `GraphNode`/`GraphFrame` title and
+slot controls are descendants and kept their old oversampling, so their fonts and `DPITexture`s
+stayed at the initial scale until something moved them. This is the upstream issue
+[godotengine/godot#120235](https://github.com/godotengine/godot/issues/120235); the fix is adapted
+from upstream PR [godotengine/godot#122503](https://github.com/godotengine/godot/pull/122503):
+
+- Replace the cached numeric `oversampling_override` / `_update_oversampling()` path with an
+  inherited `is_oversampling_with_scale_cache` and `_invalidate_oversampling()`.
+- Compute the effective oversampling from the current global transform when the item draws.
+- Give oversampling-enabled items `NOTIFICATION_TRANSFORM_CHANGED` and queue a redraw when their
+  effective scale changes; release the old TextServer/DPITexture reference when it is disabled.
+
+Files: `scene/main/canvas_item.{cpp,h}`. The regression cases in `tests/scene/test_control.cpp`
+(layer `0007`) check parent-scale propagation for a child Control and for a real
+`GraphEdit` → `GraphNode` zoom. With a `tests=yes` macOS build, both cases fail before the fix
+(`1 != 2`, `1 != 0.5`) and the `*Oversampling*` run passes after it (2 cases, 5 assertions).
+
 ## 9. Build, regenerate and modify
 
 ```sh
@@ -1776,6 +1797,3 @@ layer.
 - `../0006-thirdparty-vendored/README.md` — Tint/SPIRV-Tools/MABA license trees.
 - `../0007-tools-fixtures-docs/README.md` — build tools, tests/fixtures, driver notes.
 - `../0099-misc/README.md` — version identity and native export-plugin cleanups.
-
-
-

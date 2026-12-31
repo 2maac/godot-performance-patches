@@ -2,8 +2,8 @@
 
 | field | value |
 |---|---|
-| Layer paths | engine-tree `tools/` (14 files), `tests/` (8), `test_project/` (16), `docs/` (13), `webgpu/` (198), engine-tree `.gitignore` + `.gitattributes` |
-| Files covered | **251 listed paths**; the authoritative list is [`0007-tools-fixtures-docs.layer`](0007-tools-fixtures-docs.layer) (sorted, engine-root-relative; the diff is [`0007-tools-fixtures-docs.patch`](0007-tools-fixtures-docs.patch)) |
+| Layer paths | engine-tree `tools/` (14 files), `tests/` (9), `test_project/` (16), `docs/` (13), `webgpu/` (198), engine-tree `.gitignore` + `.gitattributes` |
+| Files covered | **252 listed paths**; the authoritative list is [`0007-tools-fixtures-docs.layer`](0007-tools-fixtures-docs.layer) (sorted, engine-root-relative; the diff is [`0007-tools-fixtures-docs.patch`](0007-tools-fixtures-docs.patch)) |
 | Order | **7 of 10** — applied after `0006-thirdparty-vendored`, before `0099-misc` |
 | Upstream base | Godot 4.8-stable (`6b1d9928daae3867beddb1110a99468b4b09cf34`), pinned in [`../upstream.lock`](../upstream.lock) |
 | Related layers | [`0001-modules-grit`](../0001-modules-grit/README.md) (Grit export plugin: the consumer of `grit_build.py`), [`0003-web-html5-fast-export`](../0003-web-html5-fast-export/README.md), [`0004-webgpu-driver`](../0004-webgpu-driver/README.md), [`0005-engine-renderer-patches`](../0005-engine-renderer-patches/README.md) (PCK-encryption implementation), [root README](../../README.md) |
@@ -27,9 +27,10 @@ part of this repo.)
    `grit_stage_editor.sh`, `export_webgpu_grit.sh`, `smoke_webgpu.js`.
 3. **Toolchain provisioning** — `tools/toolchain/`: portable Python/SCons downloaders, pinned Linux
    GCC 11 + glibc 2.35 sysroot builder, deterministic bundle zipper, package pin list.
-4. **Engine unit tests and fixtures** — seven test files under `tests/` plus a `tests/SCsub` tweak:
+4. **Engine unit tests and fixtures** — eight test files under `tests/` plus a `tests/SCsub` tweak:
    V2 PCK encryption, GHASH/GMAC known answers, the encryption reader benchmark, the repeated-export
-   preset regression, and three test-suite fixes (logger rotation, TCP server, secure memory).
+   preset regression, the CanvasItem oversampling-with-parent-scale regression, and three test-suite
+   fixes (logger rotation, TCP server, secure memory).
 5. **`test_project/`** — a small 3D/2D SceneTree test project with an `HTML5 Fast` preset, used by
    the export/smoke path above.
 6. **An inherited WebGPU test suite** — `webgpu/tests/` (137 files): shader corpus with `.spv`
@@ -285,6 +286,7 @@ MinGW include fix in `0006` (Tint `tmpfile_windows.cc`); all are documented in t
 | `tests/core/io/test_logger.cpp` | 4 (modified) | rotated-file/composite loggers; the added case checks same-second rotations and clock steps keep every backup and the newest line in `godot.log` |
 | `tests/core/io/test_tcp_server.cpp` | 5 (modified) | TCPServer instantiate/accept/send, multiple clients, stopped server, disconnect; added `wait_for_bytes()` so a lost frame fails the test instead of blocking the (exception-less) runner |
 | `tests/core/os/test_secure_memory.cpp` | 3 (new) | `SecureMemory::zero()` range/empty/null semantics, `lock()`/`exclude_from_dumps()` keep contents — the wiping helpers the encryption code uses |
+| `tests/scene/test_control.cpp` | 2 (modified) | oversampling-with-scale propagation: a child Control's draw-time oversampling follows parent scale changes, and follows a real `GraphEdit` → `GraphNode` zoom; covers the bug fixed in layer `0005` §8.8 |
 | `tests/SCsub` | — | build glue: prepends `#modules` to the test CPPPATH so Grit's `"grit/…"` includes resolve in the global test env; the existing force-link builder is untouched |
 
 Build and run (a `tests=yes` build has a **different build signature**: use a scratch worktree, never
@@ -298,6 +300,11 @@ STAGE_EDITOR=0 bash /tmp/godot48-tests/tools/build-editor.sh -Engine /tmp/godot4
 
 /tmp/godot48-tests/bin/godot.macos.editor.arm64 --headless --test \
   --test-case="*FileAccessEncrypted*,*GHASH*,*EditorExportPreset*"
+
+# CanvasItem oversampling-with-parent-scale regression (layer 0005 §8.8):
+/tmp/godot48-tests/bin/godot.macos.editor.arm64 --headless --test \
+  --test-case="*Oversampling*"
+# expect: 2 test cases / 5 assertions passed, 0 failed.
 ```
 
 **Expected result (historical run, 2026-12-03, recorded in the old white-box doc): 13 test cases /

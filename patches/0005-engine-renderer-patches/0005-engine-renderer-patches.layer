@@ -72,6 +72,8 @@ scene/gui/color_picker.cpp
 scene/gui/color_picker.h
 scene/gui/file_dialog.cpp
 scene/gui/file_dialog.h
+scene/main/canvas_item.cpp
+scene/main/canvas_item.h
 scene/main/viewport.cpp
 scene/main/viewport.h
 scene/resources/compressed_texture.cpp

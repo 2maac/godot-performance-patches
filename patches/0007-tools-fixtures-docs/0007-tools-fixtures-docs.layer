@@ -37,6 +37,7 @@ tests/core/io/test_logger.cpp
 tests/core/io/test_tcp_server.cpp
 tests/core/os/test_secure_memory.cpp
 tests/editor/test_editor_export_preset_key.cpp
+tests/scene/test_control.cpp
 tools/build-editor.cmd
 tools/build-editor.sh
 tools/build.sh
